@@ -50,6 +50,9 @@ std::string link_state(const Station& s, bool color) {
 }
 
 std::string mission_text(const Station& s) {
+  if (s.downloader().active()) {
+    return fmt("downloading %zu/%zu", s.downloader().items().size(), s.downloader().total());
+  }
   std::string text;
   switch (s.uploader().state()) {
     case MissionUploader::State::Uploading:
