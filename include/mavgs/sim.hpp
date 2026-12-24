@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -110,6 +111,7 @@ class VehicleSim {
   bool receiving_ = false;
   std::size_t expected_count_ = 0;
   std::vector<MissionItem> incoming_;
+  std::optional<Frame> final_item_;  ///< Completed the last upload; a repeat means its ACK was lost.
 };
 
 }  // namespace mavgs

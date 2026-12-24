@@ -1,3 +1,4 @@
+#include <limits>
 #include <map>
 #include <sstream>
 
@@ -225,4 +226,51 @@ TEST(sim_answers_mission_download_requests) {
   const auto refused = ask(MissionRequestInt{0, 1, 1});
   CHECK_EQ(refused.size(), std::size_t{1});
   CHECK_EQ(std::get<MissionAck>(refused.at(0)).type, std::uint8_t{13});
+}
+
+TEST(sim_acknowledges_a_repeated_final_item) {
+  VehicleSim sim(SimConfig{});
+  Packer gcs(255, 190);
+  Packer other_gcs(254, 190);
+  const auto ask = [&](Packer& sender, const Message& message) {
+    Parser parser;
+    std::vector<Message> replies;
+    for (const auto& datagram : sim.handle(sender.pack(message))) {
+      for (const auto& parsed : parser.feed(datagram)) {
+        if (const auto reply = decode(parsed.frame)) replies.push_back(*reply);
+      }
+    }
+    return replies;
+  };
+  MissionItem waypoint;
+  waypoint.command = 16;
+  waypoint.param4 = std::numeric_limits<float>::quiet_NaN();  // "keep the current yaw"
+  const auto first = to_wire(waypoint, 0, 1, 1);
+  const auto last = to_wire(waypoint, 1, 1, 1);
+
+  CHECK(ask(gcs, last).empty());  // no upload yet
+  CHECK_EQ(ask(gcs, MissionCount{2, 1, 1}).size(), std::size_t{1});
+  CHECK_EQ(ask(gcs, first).size(), std::size_t{1});
+  CHECK_EQ(std::get<MissionAck>(ask(gcs, last).at(0)).type, std::uint8_t{0});
+
+  for (int i = 0; i < 2; ++i) {
+    const auto again = ask(gcs, last);
+    CHECK_EQ(again.size(), std::size_t{1});
+    CHECK_EQ(std::get<MissionAck>(again.at(0)).type, std::uint8_t{0});
+    CHECK_EQ(std::get<MissionAck>(again.at(0)).target_system, std::uint8_t{255});
+  }
+  CHECK_EQ(sim.mission_size(), std::size_t{2});
+
+  auto changed = last;
+  changed.z = 50;
+  auto elsewhere = last;
+  elsewhere.target_system = 2;
+  CHECK(ask(gcs, first).empty());
+  CHECK(ask(gcs, changed).empty());  // not what was stored
+  CHECK(ask(gcs, elsewhere).empty());
+  CHECK(ask(other_gcs, last).empty());
+
+  // A new session, even a refused one, ends the old one.
+  CHECK_EQ(std::get<MissionAck>(ask(gcs, MissionCount{0, 1, 1}).at(0)).type, std::uint8_t{1});
+  CHECK(ask(gcs, last).empty());
 }
