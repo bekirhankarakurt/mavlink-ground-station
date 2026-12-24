@@ -24,7 +24,7 @@ struct SimConfig {
 
 /// A small kinematic multicopter that speaks MAVLink like a PX4 vehicle: it
 /// streams telemetry, accepts arm/disarm/takeoff/land/RTL commands and the
-/// mission upload protocol, and flies uploaded missions. Pure logic with
+/// mission upload and download protocols, and flies uploaded missions. Pure logic with
 /// caller-supplied time; the executable wires it to a UDP socket.
 class VehicleSim {
  public:
