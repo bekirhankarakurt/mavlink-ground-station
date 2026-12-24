@@ -467,6 +467,7 @@ void VehicleSim::on_message(const Frame& frame, const Message& message, std::vec
     }
   } else if (const auto* count = std::get_if<MissionCount>(&message)) {
     if (count->target_system != config_.sysid) return;
+    final_item_.reset();
     if (count->count == 0 || count->count > kMaxMissionItems || (armed_ && mission_active_)) {
       replies.emplace_back(MissionAck{frame.sysid, frame.compid, static_cast<std::uint8_t>(MissionResult::Error)});
       receiving_ = false;
@@ -477,7 +478,15 @@ void VehicleSim::on_message(const Frame& frame, const Message& message, std::vec
     incoming_.clear();
     replies.emplace_back(MissionRequestInt{0, frame.sysid, frame.compid});
   } else if (const auto* item = std::get_if<MissionItemInt>(&message)) {
-    if (!receiving_ || item->target_system != config_.sysid) return;
+    if (item->target_system != config_.sysid) return;
+    if (!receiving_) {
+      // The sender repeats the final item until it sees the ACK. The mission is already stored.
+      if (final_item_ && frame.sysid == final_item_->sysid && frame.compid == final_item_->compid &&
+          frame.payload == final_item_->payload) {
+        replies.emplace_back(MissionAck{frame.sysid, frame.compid, static_cast<std::uint8_t>(MissionResult::Accepted)});
+      }
+      return;
+    }
     if (item->seq != incoming_.size()) {
       replies.emplace_back(MissionRequestInt{static_cast<std::uint16_t>(incoming_.size()), frame.sysid, frame.compid});
       return;
@@ -488,6 +497,7 @@ void VehicleSim::on_message(const Frame& frame, const Message& message, std::vec
       incoming_.clear();
       mission_index_ = 0;
       receiving_ = false;
+      final_item_ = frame;
       say("Mission received: " + std::to_string(mission_.size()) + " items");
       replies.emplace_back(MissionAck{frame.sysid, frame.compid, static_cast<std::uint8_t>(MissionResult::Accepted)});
     } else {
