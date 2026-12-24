@@ -87,6 +87,7 @@ bool UdpLink::receive(Bytes& out, std::chrono::milliseconds timeout) {
     has_peer_ = true;
     peer_locked_ = true;
   }
+  from_peer_ = from.sin_addr.s_addr == peer_addr_ && from.sin_port == peer_port_;
   out.assign(buffer, buffer + n);
   return true;
 }

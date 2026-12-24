@@ -34,6 +34,8 @@ class Link {
   /// Waits up to `timeout` for a datagram; false on timeout.
   [[nodiscard]] virtual bool receive(Bytes& out, std::chrono::milliseconds timeout) = 0;
   [[nodiscard]] virtual std::string describe() const = 0;
+  /// True if the last received datagram came from the peer that send() talks to.
+  [[nodiscard]] virtual bool from_peer() const { return true; }
   /// True when the link replays a recording and cannot reach a vehicle.
   [[nodiscard]] virtual bool is_replay() const { return false; }
 };
@@ -55,6 +57,7 @@ class UdpLink final : public Link {
   [[nodiscard]] bool send(const Bytes& datagram) override;
   [[nodiscard]] bool receive(Bytes& out, std::chrono::milliseconds timeout) override;
   [[nodiscard]] std::string describe() const override;
+  [[nodiscard]] bool from_peer() const override { return from_peer_; }
   [[nodiscard]] std::uint16_t local_port() const { return local_port_; }
   [[nodiscard]] bool has_peer() const { return has_peer_; }
 
@@ -63,6 +66,7 @@ class UdpLink final : public Link {
   std::uint16_t local_port_ = 0;
   bool has_peer_ = false;
   bool peer_locked_ = false;     // a received datagram has chosen the peer
+  bool from_peer_ = false;       // the last datagram was sent by the peer
   std::uint32_t peer_addr_ = 0;  // network byte order
   std::uint16_t peer_port_ = 0;  // network byte order
 };
