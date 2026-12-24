@@ -452,6 +452,19 @@ void VehicleSim::on_message(const Frame& frame, const Message& message, std::vec
     if (ping->target_system == 0 && ping->target_component == 0) {
       replies.emplace_back(Ping{ping->time_usec, ping->seq, frame.sysid, frame.compid});
     }
+  } else if (const auto* list = std::get_if<MissionRequestList>(&message)) {
+    if (list->target_system != config_.sysid) return;
+    replies.emplace_back(MissionCount{static_cast<std::uint16_t>(mission_.size()), frame.sysid, frame.compid});
+  } else if (const auto* request = std::get_if<MissionRequestInt>(&message)) {
+    if (request->target_system != config_.sysid) return;
+    if (request->seq < mission_.size()) {
+      MissionItemInt reply = to_wire(mission_[request->seq], request->seq, frame.sysid, frame.compid);
+      reply.current = request->seq == mission_index_ ? 1 : 0;
+      replies.emplace_back(reply);
+    } else {
+      replies.emplace_back(
+          MissionAck{frame.sysid, frame.compid, static_cast<std::uint8_t>(MissionResult::InvalidSequence)});
+    }
   } else if (const auto* count = std::get_if<MissionCount>(&message)) {
     if (count->target_system != config_.sysid) return;
     if (count->count == 0 || count->count > kMaxMissionItems || (armed_ && mission_active_)) {
@@ -469,17 +482,7 @@ void VehicleSim::on_message(const Frame& frame, const Message& message, std::vec
       replies.emplace_back(MissionRequestInt{static_cast<std::uint16_t>(incoming_.size()), frame.sysid, frame.compid});
       return;
     }
-    MissionItem stored;
-    stored.command = item->command;
-    stored.frame = item->frame;
-    stored.param1 = item->param1;
-    stored.param2 = item->param2;
-    stored.param3 = item->param3;
-    stored.param4 = item->param4;
-    stored.x = item->x;
-    stored.y = item->y;
-    stored.z = item->z;
-    incoming_.push_back(stored);
+    incoming_.push_back(from_wire(*item));
     if (incoming_.size() == expected_count_) {
       mission_ = std::move(incoming_);
       incoming_.clear();

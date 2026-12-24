@@ -202,3 +202,27 @@ TEST(sim_answers_ping_requests) {
   CHECK_EQ(pong.seq, std::uint32_t{9});
   CHECK_EQ(pong.target_system, std::uint8_t{255});
 }
+
+TEST(sim_answers_mission_download_requests) {
+  VehicleSim sim(SimConfig{});
+  Packer gcs(255, 190);
+  const auto ask = [&](const Message& message) {
+    Parser parser;
+    std::vector<Message> replies;
+    for (const auto& datagram : sim.handle(gcs.pack(message))) {
+      for (const auto& parsed : parser.feed(datagram)) {
+        if (const auto reply = decode(parsed.frame)) replies.push_back(*reply);
+      }
+    }
+    return replies;
+  };
+  const auto count = ask(MissionRequestList{1, 1});
+  CHECK_EQ(count.size(), std::size_t{1});
+  CHECK_EQ(std::get<MissionCount>(count.at(0)).count, std::uint16_t{0});
+  CHECK_EQ(std::get<MissionCount>(count.at(0)).target_system, std::uint8_t{255});
+  CHECK(ask(MissionRequestList{2, 1}).empty());  // for another vehicle
+
+  const auto refused = ask(MissionRequestInt{0, 1, 1});
+  CHECK_EQ(refused.size(), std::size_t{1});
+  CHECK_EQ(std::get<MissionAck>(refused.at(0)).type, std::uint8_t{13});
+}
