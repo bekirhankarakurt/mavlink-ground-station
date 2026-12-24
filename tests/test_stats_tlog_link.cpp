@@ -155,10 +155,12 @@ TEST(udp_link_locks_peer_after_the_first_datagram) {
   CHECK(vehicle.send({1}));
   CHECK(station.receive(got, 1000ms));
   CHECK_EQ(got, (Bytes{1}));
+  CHECK(station.from_peer());
 
   CHECK(other.send({2}));
   CHECK(station.receive(got, 1000ms));
   CHECK_EQ(got, (Bytes{2}));  // still delivered
+  CHECK(!station.from_peer());
 
   CHECK(station.send({9}));  // replies stay with the first sender
   CHECK(vehicle.receive(got, 1000ms));
