@@ -59,6 +59,8 @@ class Station {
   [[nodiscard]] bool return_to_launch();
   [[nodiscard]] bool start_mission();
   [[nodiscard]] bool upload_mission(std::vector<MissionItem> items);
+  /// Reads the mission back from the vehicle; the result is in downloader().
+  [[nodiscard]] bool download_mission();
 
   /// Adds an operator-visible message to the event log.
   void note(std::string text) { log(std::move(text)); }
@@ -67,6 +69,7 @@ class Station {
   [[nodiscard]] bool vehicle_online() const;
   [[nodiscard]] const LinkStats& stats() const { return stats_; }
   [[nodiscard]] const MissionUploader& uploader() const { return uploader_; }
+  [[nodiscard]] const MissionDownloader& downloader() const { return downloader_; }
   [[nodiscard]] std::size_t mission_size() const { return mission_size_; }
   [[nodiscard]] const std::deque<Event>& events() const { return events_; }
   [[nodiscard]] std::uint64_t event_count() const { return next_event_id_; }
@@ -82,6 +85,11 @@ class Station {
   bool send_command(CommandLong command, const char* label);
   void log(std::string text);
   void relay_uploader(const std::vector<Message>& messages);
+  void relay_downloader(const std::vector<Message>& messages);
+  /// Download replies must come from the command peer and be addressed to this station.
+  [[nodiscard]] bool is_download_reply(const Frame& frame, const Message& message) const;
+  /// Logs why a mission transfer cannot start now, if it cannot.
+  [[nodiscard]] bool transfer_ready(const std::string& label);
 
   Link& link_;
   StationConfig config_;
@@ -91,6 +99,7 @@ class Station {
   LinkStats stats_;
   VehicleState vehicle_;
   MissionUploader uploader_;
+  MissionDownloader downloader_;
   std::size_t mission_size_ = 0;
   std::deque<Event> events_;
   std::uint64_t next_event_id_ = 0;
@@ -103,6 +112,7 @@ class Station {
   std::uint32_t ping_seq_ = 0;
   bool sent_first_ = false;
   MissionUploader::State last_upload_state_ = MissionUploader::State::Idle;
+  MissionDownloader::State last_download_state_ = MissionDownloader::State::Idle;
 
   CommandStatus command_status_ = CommandStatus::Idle;
   CommandLong pending_command_;

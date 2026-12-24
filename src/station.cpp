@@ -45,6 +45,7 @@ Station::Station(Link& link, StationConfig config, TlogWriter* recorder)
       recorder_(recorder),
       packer_(config.sysid, config.compid),
       uploader_(config.vehicle_sysid.value_or(1), 1),
+      downloader_(config.vehicle_sysid.value_or(1), 1),
       tracked_sysid_(config.vehicle_sysid) {}
 
 void Station::log(std::string text) {
@@ -108,6 +109,7 @@ void Station::handle(const Frame& frame, const Message& message) {
       vehicle_.sysid = frame.sysid;
       vehicle_.compid = frame.compid;
       uploader_.set_target(frame.sysid, frame.compid);
+      downloader_.set_target(frame.sysid, frame.compid);
       if (first) was_online_ = true;
       const bool was_armed = vehicle_.armed();
       vehicle_.apply(message, now_us_);
@@ -132,6 +134,8 @@ void Station::handle(const Frame& frame, const Message& message) {
         now_us_ >= ping->time_usec) {
       stats_.on_latency_sample(now_us_ - ping->time_usec);
     }
+  } else if (is_download_reply(frame, message)) {
+    relay_downloader(downloader_.on_message(message, now_us_));
   } else if (std::holds_alternative<MissionRequestInt>(message) ||
              std::holds_alternative<MissionAck>(message)) {
     relay_uploader(uploader_.on_message(message, now_us_));
@@ -151,6 +155,31 @@ void Station::relay_uploader(const std::vector<Message>& messages) {
   } else if (state == MissionUploader::State::Failed) {
     log("mission upload failed: " + uploader_.error());
   }
+}
+
+void Station::relay_downloader(const std::vector<Message>& messages) {
+  for (const auto& m : messages) (void)send(m);
+  const auto state = downloader_.state();
+  if (state == last_download_state_) return;
+  last_download_state_ = state;
+  if (state == MissionDownloader::State::Done) {
+    mission_size_ = downloader_.total();
+    log("mission downloaded: " + std::to_string(downloader_.total()) + " items");
+  } else if (state == MissionDownloader::State::Failed) {
+    log("mission download failed: " + downloader_.error());
+  }
+}
+
+bool Station::is_download_reply(const Frame& frame, const Message& message) const {
+  if (!downloader_.active() || frame.compid != vehicle_.compid || !link_.from_peer()) return false;
+  const auto for_us = [this](const auto& m) {
+    return m.target_system == config_.sysid &&
+           (m.target_component == config_.compid || m.target_component == 0);
+  };
+  if (const auto* count = std::get_if<MissionCount>(&message)) return for_us(*count);
+  if (const auto* item = std::get_if<MissionItemInt>(&message)) return for_us(*item);
+  if (const auto* ack = std::get_if<MissionAck>(&message)) return for_us(*ack);
+  return false;
 }
 
 void Station::periodic() {
@@ -182,6 +211,7 @@ void Station::periodic() {
   }
 
   relay_uploader(uploader_.poll(now_us_));
+  relay_downloader(downloader_.poll(now_us_));
 
   if (command_status_ == CommandStatus::Pending && now_us_ - command_tx_us_ >= kCommandRetryUs) {
     if (command_attempts_ >= kCommandAttempts) {
@@ -276,19 +306,37 @@ bool Station::start_mission() {
   return send_command(c, "MISSION_START");
 }
 
-bool Station::upload_mission(std::vector<MissionItem> items) {
+bool Station::transfer_ready(const std::string& label) {
   if (link_.is_replay()) {
     log("replay mode: commands are disabled");
     return false;
   }
   if (!vehicle_.seen) {
-    log("mission upload: no vehicle connected");
+    log(label + ": no vehicle connected");
     return false;
   }
   if (uploader_.state() == MissionUploader::State::Uploading) {
     log("mission upload already in progress");
     return false;
   }
+  if (downloader_.active()) {
+    log("mission download already in progress");
+    return false;
+  }
+  return true;
+}
+
+bool Station::download_mission() {
+  if (!transfer_ready("mission download")) return false;
+  log("downloading mission");
+  const auto out = downloader_.start(now_us_);
+  last_download_state_ = downloader_.state();
+  relay_downloader(out);
+  return true;
+}
+
+bool Station::upload_mission(std::vector<MissionItem> items) {
+  if (!transfer_ready("mission upload")) return false;
   log("uploading mission: " + std::to_string(items.size()) + " items");
   const auto out = uploader_.start(std::move(items), now_us_);
   last_upload_state_ = MissionUploader::State::Uploading;

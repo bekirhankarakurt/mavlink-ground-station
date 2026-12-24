@@ -1,3 +1,5 @@
+#include <sstream>
+
 #include "check.hpp"
 #include "harness.hpp"
 #include "mavgs/dashboard.hpp"
@@ -13,6 +15,11 @@ bool has_event(const Station& s, const std::string& needle) {
     if (e.text.find(needle) != std::string::npos) return true;
   }
   return false;
+}
+
+std::vector<MissionItem> load_from_text(const std::string& text) {
+  std::istringstream in(text);
+  return parse_mission(in);
 }
 
 }  // namespace
@@ -239,4 +246,116 @@ TEST(vehicle_state_decodes_mode_names) {
   hb.custom_mode = 6;
   v.apply(hb, 2);
   CHECK_EQ(v.mode_name(), std::string("RTL"));
+}
+
+TEST(station_downloads_the_uploaded_mission) {
+  Harness h;
+  h.run(2);
+  const auto items = load_from_text("takeoff 10\nwaypoint 47.3977 8.5456 20 3\nrtl\n");
+  CHECK(h.station.upload_mission(items));
+  CHECK(!h.station.download_mission());  // one transfer at a time
+  h.run(0.5);
+  CHECK(h.station.uploader().state() == MissionUploader::State::Done);
+
+  CHECK(h.station.download_mission());
+  CHECK(!h.station.download_mission());
+  CHECK(!h.station.upload_mission(items));
+  CHECK(has_event(h.station, "mission download already in progress"));
+  CHECK(render_dashboard(h.station, {}).find("downloading 0/0") != std::string::npos);
+  h.run(0.5);
+  CHECK(h.station.downloader().state() == MissionDownloader::State::Done);
+  CHECK(h.station.downloader().items() == items);
+  CHECK(has_event(h.station, "mission downloaded: 3 items"));
+}
+
+TEST(station_downloads_an_empty_mission) {
+  Harness h;
+  h.run(2);
+  CHECK(h.station.download_mission());
+  h.run(0.5);
+  CHECK(h.station.downloader().state() == MissionDownloader::State::Done);
+  CHECK(h.station.downloader().items().empty());
+}
+
+TEST(station_download_survives_lost_replies) {
+  std::string text;
+  for (int i = 0; i < 30; ++i) text += "waypoint 47.4 8.5 " + std::to_string(10 + i) + "\n";
+  const auto items = load_from_text(text);
+  Harness h;
+  h.run(2);
+  CHECK(h.station.upload_mission(items));
+  h.run(2);
+  CHECK(h.station.download_mission());
+
+  int replies = 0;
+  int dropped = 0;
+  const auto end = h.now_us + 60'000'000;
+  while (h.station.downloader().active() && h.now_us < end) {
+    h.now_us += 20'000;
+    h.station.service(h.now_us, std::chrono::milliseconds(0));
+    for (const auto& datagram : h.link.sent) {
+      for (auto& reply : h.sim.handle(datagram)) {
+        if (++replies % 4 == 0) {
+          ++dropped;
+        } else {
+          h.link.inbox.push_back(std::move(reply));
+        }
+      }
+    }
+    h.link.sent.clear();
+    for (auto& frame : h.sim.step(h.now_us)) h.link.inbox.push_back(std::move(frame));
+  }
+  CHECK(dropped > 0);
+  CHECK(h.station.downloader().state() == MissionDownloader::State::Done);
+  CHECK(h.station.downloader().items() == items);
+}
+
+TEST(station_download_times_out_and_is_reported) {
+  testing_support::LoopLink link;
+  Station station(link, {});
+  CHECK(!station.download_mission());  // no vehicle yet
+  Packer vehicle(1, 1);
+  Heartbeat hb;
+  hb.type = 2;
+  hb.autopilot = 12;
+  link.inbox.push_back(vehicle.pack(hb));
+  station.service(1'000'000, std::chrono::milliseconds(0));
+  CHECK(station.download_mission());
+  for (std::uint64_t t = 1'100'000; t < 9'000'000; t += 100'000) {
+    station.service(t, std::chrono::milliseconds(0));
+  }
+  CHECK(station.downloader().state() == MissionDownloader::State::Failed);
+  CHECK(has_event(station, "mission download failed: download timed out"));
+}
+
+TEST(station_download_accepts_only_the_command_target) {
+  testing_support::LoopLink link;
+  Station station(link, {});
+  Packer vehicle(1, 1);
+  Packer other_system(2, 1);
+  Packer other_component(1, 200);
+  Heartbeat hb;
+  hb.type = 2;
+  hb.autopilot = 12;
+  link.inbox.push_back(vehicle.pack(hb));
+  station.service(1'000'000, std::chrono::milliseconds(0));
+  CHECK(station.download_mission());
+
+  const auto counting = [&] { return station.downloader().state() == MissionDownloader::State::Counting; };
+  link.inbox.push_back(other_system.pack(MissionCount{5, 255, 190}));
+  link.inbox.push_back(other_component.pack(MissionCount{5, 255, 190}));
+  link.inbox.push_back(vehicle.pack(MissionCount{5, 254, 190}));  // for another station
+  station.service(1'100'000, std::chrono::milliseconds(0));
+  CHECK(counting());
+
+  link.peer = false;  // right ids, wrong address
+  link.inbox.push_back(vehicle.pack(MissionCount{5, 255, 190}));
+  station.service(1'200'000, std::chrono::milliseconds(0));
+  CHECK(counting());
+
+  link.peer = true;
+  link.inbox.push_back(vehicle.pack(MissionCount{5, 255, 190}));
+  station.service(1'300'000, std::chrono::milliseconds(0));
+  CHECK(station.downloader().state() == MissionDownloader::State::Receiving);
+  CHECK_EQ(station.downloader().total(), std::size_t{5});
 }
