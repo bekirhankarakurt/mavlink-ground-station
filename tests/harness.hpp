@@ -23,11 +23,14 @@ class LoopLink final : public mavgs::Link {
     return true;
   }
   std::string describe() const override { return "loop"; }
-  bool from_peer() const override { return peer; }
+  bool from_peer() const override { return from_peer_; }
+  void set_from_peer(bool value) { from_peer_ = value; }
 
   std::deque<mavgs::Bytes> inbox;
   std::vector<mavgs::Bytes> sent;
-  bool peer = true;  ///< what from_peer() reports
+
+ private:
+  bool from_peer_ = true;
 };
 
 /// Station wired to a VehicleSim over a LoopLink with a simulated clock.
