@@ -101,6 +101,15 @@ struct CommandAck {
   [[nodiscard]] static CommandAck read(Reader& r);
 };
 
+/// Asks the vehicle for its mission; answered with MISSION_COUNT.
+struct MissionRequestList {
+  static constexpr std::uint32_t kId = 43;
+  std::uint8_t target_system = 0;
+  std::uint8_t target_component = 0;
+  void write(Writer& w) const;
+  [[nodiscard]] static MissionRequestList read(Reader& r);
+};
+
 struct MissionCount {
   static constexpr std::uint32_t kId = 44;
   std::uint16_t count = 0;
@@ -173,8 +182,8 @@ struct Ping {
 
 using Message =
     std::variant<Heartbeat, SysStatus, Attitude, GlobalPositionInt, GpsRawInt, VfrHud, CommandLong,
-                 CommandAck, MissionCount, MissionRequestInt, MissionItemInt, MissionAck,
-                 MissionCurrent, StatusText, Ping>;
+                 CommandAck, MissionRequestList, MissionCount, MissionRequestInt, MissionItemInt,
+                 MissionAck, MissionCurrent, StatusText, Ping>;
 
 [[nodiscard]] std::uint32_t message_id(const Message& message);
 [[nodiscard]] Bytes encode_payload(const Message& message);

@@ -58,6 +58,9 @@ TEST(all_messages_roundtrip) {
   CHECK_NEAR(cmd.param7, 7.0, 1e-9);
   CHECK_EQ(cmd.confirmation, std::uint8_t{2});
   CHECK_EQ(roundtrip(CommandAck{22, 2}).result, std::uint8_t{2});
+  const auto list = roundtrip(MissionRequestList{3, 4});
+  CHECK_EQ(list.target_system, std::uint8_t{3});
+  CHECK_EQ(list.target_component, std::uint8_t{4});
   CHECK_EQ(roundtrip(MissionCount{700, 1, 1}).count, std::uint16_t{700});
   CHECK_EQ(roundtrip(MissionRequestInt{9, 1, 1}).seq, std::uint16_t{9});
   CHECK_EQ(roundtrip(MissionAck{255, 190, 13}).type, std::uint8_t{13});
@@ -91,5 +94,6 @@ TEST(decode_ignores_unsupported_ids) {
 
 TEST(message_id_matches_variant_alternative) {
   CHECK_EQ(message_id(Message{Heartbeat{}}), std::uint32_t{0});
+  CHECK_EQ(message_id(Message{MissionRequestList{}}), std::uint32_t{43});
   CHECK_EQ(message_id(Message{MissionItemInt{}}), std::uint32_t{73});
 }
