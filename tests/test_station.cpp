@@ -348,12 +348,12 @@ TEST(station_download_accepts_only_the_command_target) {
   station.service(1'100'000, std::chrono::milliseconds(0));
   CHECK(counting());
 
-  link.peer = false;  // right ids, wrong address
+  link.set_from_peer(false);  // right ids, wrong address
   link.inbox.push_back(vehicle.pack(MissionCount{5, 255, 190}));
   station.service(1'200'000, std::chrono::milliseconds(0));
   CHECK(counting());
 
-  link.peer = true;
+  link.set_from_peer(true);
   link.inbox.push_back(vehicle.pack(MissionCount{5, 255, 190}));
   station.service(1'300'000, std::chrono::milliseconds(0));
   CHECK(station.downloader().state() == MissionDownloader::State::Receiving);
