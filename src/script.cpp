@@ -38,10 +38,17 @@ std::vector<ScriptStep> parse_script(const std::string& text) {
     else if (name == "wait-disarmed") { no_arg(); step.kind = ScriptStep::Kind::WaitDisarmed; }
     else if (name == "takeoff") { step.kind = ScriptStep::Kind::Takeoff; step.value = number(1, 10000); }
     else if (name == "wait") { step.kind = ScriptStep::Kind::Wait; step.value = number(0, 86400); }
-    else if (name == "mission") {
-      if (arg.empty()) throw std::invalid_argument("script step 'mission' needs a file: mission:<file>");
-      step.kind = ScriptStep::Kind::UploadMission;
-      step.items = load_mission(arg);
+    else if (name == "mission" || name == "verify" || name == "download") {
+      if (arg.empty()) {
+        throw std::invalid_argument("script step '" + name + "' needs a file: " + name + ":<file>");
+      }
+      if (name == "download") {
+        step.kind = ScriptStep::Kind::DownloadMission;
+        step.path = arg;
+      } else {
+        step.kind = name == "mission" ? ScriptStep::Kind::UploadMission : ScriptStep::Kind::VerifyMission;
+        step.items = load_mission(arg);
+      }
     } else {
       throw std::invalid_argument("unknown script step '" + token + "'");
     }
@@ -59,6 +66,32 @@ void ScriptRunner::next() {
 void ScriptRunner::fail(const std::string& reason) {
   failed_ = true;
   error_ = "script step '" + steps_[index_].label + "': " + reason;
+}
+
+void ScriptRunner::finish_readback(Station& station) {
+  const ScriptStep& step = steps_[index_];
+  const auto& items = station.downloader().items();
+  const std::string count = std::to_string(items.size()) + " items";
+  if (step.kind == ScriptStep::Kind::VerifyMission) {
+    if (const auto difference = mission_difference(step.items, items)) {
+      fail("mission mismatch: " + *difference);
+      return;
+    }
+    station.note("mission verified: " + count + " match");
+  } else {
+    if (items.empty()) {
+      fail("vehicle has no mission");
+      return;
+    }
+    try {
+      save_mission(step.path, items);
+    } catch (const std::runtime_error& e) {
+      fail(e.what());
+      return;
+    }
+    station.note("mission saved to " + step.path + ": " + count);
+  }
+  next();
 }
 
 void ScriptRunner::advance(Station& station) {
@@ -113,6 +146,22 @@ void ScriptRunner::advance(Station& station) {
         next();
       } else if (station.uploader().state() == MissionUploader::State::Failed) {
         fail(station.uploader().error());
+      }
+      break;
+    case ScriptStep::Kind::VerifyMission:
+    case ScriptStep::Kind::DownloadMission:
+      if (!issued_) {
+        if (!station.download_mission()) {
+          fail("download could not start");
+          return;
+        }
+        issued_ = true;
+        return;
+      }
+      if (station.downloader().state() == MissionDownloader::State::Done) {
+        finish_readback(station);
+      } else if (station.downloader().state() == MissionDownloader::State::Failed) {
+        fail(station.downloader().error());
       }
       break;
     case ScriptStep::Kind::Wait:

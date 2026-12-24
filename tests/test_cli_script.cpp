@@ -81,6 +81,9 @@ TEST(script_rejects_bad_steps) {
   CHECK_THROWS(parse_script("arm:1"));
   CHECK_THROWS(parse_script("wait:-1"));
   CHECK_THROWS(parse_script("mission"));
+  CHECK_THROWS(parse_script("verify"));
+  CHECK_THROWS(parse_script("verify:/nonexistent/m.txt"));
+  CHECK_THROWS(parse_script("download"));
 }
 
 TEST(script_runs_a_full_flight_against_the_simulator) {
@@ -117,4 +120,38 @@ TEST(script_waits_for_link_before_first_step) {
   script.advance(station);
   CHECK(!script.finished());
   CHECK(link.sent.size() == 1);  // only the GCS heartbeat, no command
+}
+
+TEST(script_uploads_verifies_and_downloads_a_mission) {
+  const std::string source = "/tmp/mavgs_test_script_source.txt";
+  const std::string saved = "/tmp/mavgs_test_script_saved.txt";
+  std::ofstream(source) << "takeoff 10\nwaypoint 47.3977 8.5456 20 3\nrtl\n";
+  Harness h;
+  ScriptRunner script(parse_script("mission:" + source + ",verify:" + source + ",download:" + saved));
+  while (!script.finished() && h.now_us < 20'000'000) {
+    h.run(0.02);
+    script.advance(h.station);
+  }
+  CHECK(script.finished());
+  CHECK(!script.failed());
+  CHECK(load_mission(saved) == load_mission(source));
+  std::remove(source.c_str());
+  std::remove(saved.c_str());
+}
+
+TEST(script_readback_fails_on_mismatch_and_on_empty_vehicle) {
+  const std::string source = "/tmp/mavgs_test_script_expected.txt";
+  std::ofstream(source) << "takeoff 10\nrtl\n";
+  const auto run_script = [](const std::string& text) {
+    Harness h;
+    ScriptRunner script(parse_script(text));
+    while (!script.finished() && h.now_us < 20'000'000) {
+      h.run(0.02);
+      script.advance(h.station);
+    }
+    return script.error();
+  };
+  CHECK(run_script("verify:" + source).find("mission mismatch") != std::string::npos);
+  CHECK(run_script("download:/tmp/mavgs_test_unused.txt").find("no mission") != std::string::npos);
+  std::remove(source.c_str());
 }
