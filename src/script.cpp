@@ -40,7 +40,7 @@ std::vector<ScriptStep> parse_script(const std::string& text) {
     else if (name == "wait") { step.kind = ScriptStep::Kind::Wait; step.value = number(0, 86400); }
     else if (name == "mission" || name == "verify" || name == "download") {
       if (arg.empty()) {
-        throw std::invalid_argument("script step '" + name + "' needs a file: " + name + ":<file>");
+        throw std::invalid_argument("script step '" + name + "' needs an argument: <step>:<file>");
       }
       if (name == "download") {
         step.kind = ScriptStep::Kind::DownloadMission;
