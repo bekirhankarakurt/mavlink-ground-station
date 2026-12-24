@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Script steps `verify:FILE` (compare the vehicle's mission with a file) and `download:FILE` (save it).
 - `mavsim` answers mission download requests.
 
+### Fixed
+- `mavsim` acknowledges a repeated final mission item, so an upload whose MISSION_ACK was lost completes
+  instead of timing out.
+- Mission upload accepts requests and acknowledgements only from the command peer and target, and only if they
+  are addressed to this station, as mission download already did.
+
 ## [1.0.0] - 2026-11-04
 
 ### Added
