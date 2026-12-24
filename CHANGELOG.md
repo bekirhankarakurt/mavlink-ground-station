@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of timing out.
 - Mission upload accepts requests and acknowledgements only from the command peer and target, and only if they
   are addressed to this station, as mission download already did.
+- Mission upload ignores an accepting MISSION_ACK until every item was requested and sent, so a late duplicate
+  from the previous upload no longer completes the next one. A refusing MISSION_ACK still ends the upload at any time.
 
 ## [1.0.0] - 2026-11-04
 
