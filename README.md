@@ -2,7 +2,7 @@
 
 ![mavgcs flying a mission against the built-in simulator](docs/demo.gif)
 
-Lightweight MAVLink v2 ground control station in C++17 with zero dependencies: live telemetry, link-quality stats, arm/takeoff/RTL, mission upload, recording and replay, plus a built-in vehicle simulator so everything runs without hardware.
+Lightweight MAVLink v2 ground control station in C++17 with zero dependencies: live telemetry, link-quality stats, arm/takeoff/RTL, mission upload and readback, recording and replay, plus a built-in vehicle simulator so everything runs without hardware.
 
 [![CI](https://github.com/bekirhankarakurt/mavlink-ground-station/actions/workflows/ci.yml/badge.svg)](https://github.com/bekirhankarakurt/mavlink-ground-station/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/bekirhankarakurt/mavlink-ground-station/actions/workflows/codeql.yml/badge.svg)](https://github.com/bekirhankarakurt/mavlink-ground-station/actions/workflows/codeql.yml)
@@ -16,8 +16,8 @@ Lightweight MAVLink v2 ground control station in C++17 with zero dependencies: l
 
 ## Why / what
 
-- **Own protocol stack, no MAVLink library.** Frame parser/serializer, X.25 CRC and `CRC_EXTRA` validation for the whole common dialect (generated table), typed codecs for the 15 messages a GCS needs. Golden frames are cross-checked against `pymavlink`.
-- **Operational, not a demo.** Arm, disarm, takeoff, land, RTL, mission start with ACK tracking and retries; mission upload (`MISSION_COUNT` / `REQUEST_INT` / `ITEM_INT` / `ACK`) from a plain-text file with timeout and retry.
+- **Own protocol stack, no MAVLink library.** Frame parser/serializer, X.25 CRC and `CRC_EXTRA` validation for the whole common dialect (generated table), typed codecs for the 16 messages a GCS needs. Golden frames are cross-checked against `pymavlink`.
+- **Operational, not a demo.** Arm, disarm, takeoff, land, RTL, mission start with ACK tracking and retries; mission upload (`MISSION_COUNT` / `REQUEST_INT` / `ITEM_INT` / `ACK`) from a plain-text file with timeout and retry, and readback to verify or save what the vehicle holds.
 - **Link quality you can trust.** Loss from sequence gaps (per source, wrap-safe), message/byte rates, CRC errors and ping round-trip latency.
 - **Record and replay.** QGC/Mission Planner-compatible `.tlog` files; replay drives the same dashboard at any speed.
 - **Testable without a drone.** `mavsim` is a small kinematic multicopter that speaks PX4-style MAVLink (modes, mission execution, battery, configurable packet loss). The whole stack, including UDP end-to-end, runs in CI.
@@ -124,7 +124,7 @@ In the dashboard press `m` (upload), `a` (arm), `s` (start mission), `q` (quit).
 
 Keys (dashboard): `a` arm, `d` disarm, `t` takeoff, `l` land, `r` RTL, `m` upload mission, `s` start mission, `q` quit.
 
-Script steps (comma separated): `arm`, `disarm`, `takeoff:ALT`, `land`, `rtl`, `start`, `mission:FILE`, `wait:SECONDS`, `wait-disarmed`. Each command step waits for the vehicle's ACK; a rejection or timeout aborts with exit code 1. Exit codes: `0` ok, `1` script failed, `2` bad arguments.
+Script steps (comma separated): `arm`, `disarm`, `takeoff:ALT`, `land`, `rtl`, `start`, `mission:FILE`, `verify:FILE`, `download:FILE`, `wait:SECONDS`, `wait-disarmed`. Each command step waits for the vehicle's ACK; a rejection or timeout aborts with exit code 1. `verify` reads the mission back from the vehicle and fails at the first difference from `FILE`; `download` saves it to `FILE`, replacing an existing file. Exit codes: `0` ok, `1` script failed, `2` bad arguments.
 
 ### `mavsim` - vehicle simulator
 
@@ -174,7 +174,14 @@ The summary reports about 11 % loss (measured from sequence gaps, not from the i
 
 Commands are disabled during replay. The same file opens in QGroundControl/Mission Planner.
 
-**5. PX4 SITL**
+**5. Verify an upload and save the mission held by the vehicle**
+
+```bash
+./build/mavsim --duration 20 &
+./build/mavgcs --ui log --script "mission:examples/mission_square.txt,verify:examples/mission_square.txt,download:readback.txt"
+```
+
+**6. PX4 SITL**
 
 ```bash
 make px4_sitl gz_x500      # in the PX4-Autopilot checkout
@@ -191,7 +198,7 @@ PX4 SITL streams to UDP 14550 by default, which is where `mavgcs` listens, and r
                 |        |                                                                |
  UDP :14550 <-> |  Link (UdpLink | ReplayLink) <-> Station <-> VehicleState / LinkStats    | --> dashboard / log
  .tlog  ------> |                  |    |            |                                    | --> .tlog (record)
-                |                  |    +-> MissionUploader   +-> command tracker (retry)  |
+                |                  |    +-> Mission up/down   +-> command tracker (retry)  |
                 |                Parser / Packer (CRC_EXTRA) + typed Message variant      |
                 +-------------------------------------------------------------------------+
                                    ^ UDP
@@ -204,7 +211,7 @@ PX4 SITL streams to UDP 14550 by default, which is where `mavgcs` listens, and r
 Design trade-offs:
 
 - **Single-threaded poll loop.** `Station::service(now, wait)` takes caller-supplied time, so the whole stack (including retries and timeouts) is deterministic under test. No locks, no data races; the price is that a slow renderer delays packet processing (rendering is capped at 5 Hz).
-- **Typed `std::variant` messages** instead of generated code: 15 hand-written codecs are easy to audit; new messages cost about 20 lines each. Wire order and `CRC_EXTRA` are verified against `pymavlink` golden frames.
+- **Typed `std::variant` messages** instead of generated code: 16 hand-written codecs are easy to audit; new messages cost about 20 lines each. Wire order and `CRC_EXTRA` are verified against `pymavlink` golden frames.
 - **Full common-dialect `CRC_EXTRA` table** (generated by `tools/gen_crc_extra.py`) so corrupt frames of messages we do not decode are still rejected and sequence-gap loss accounting stays correct. Unknown ids outside the dialect pass through unverified.
 - **Signatures are skipped, not verified.** Signed links parse correctly but are not authenticated.
 - **UDP/IPv4 only.** Matches PX4/ArduPilot SITL and typical telemetry radios bridged to UDP; serial and TCP are out of scope.
@@ -222,11 +229,12 @@ Design trade-offs:
 | 24 | GPS_RAW_INT | vehicle -> GCS | 24 |
 | 30 | ATTITUDE | vehicle -> GCS | 39 |
 | 33 | GLOBAL_POSITION_INT | vehicle -> GCS | 104 |
-| 40 / 51 | MISSION_REQUEST / MISSION_REQUEST_INT | vehicle -> GCS | 230 / 196 |
+| 40 / 51 | MISSION_REQUEST / MISSION_REQUEST_INT | both (GCS sends 51) | 230 / 196 |
 | 42 | MISSION_CURRENT | vehicle -> GCS | 28 |
-| 44 | MISSION_COUNT | GCS -> vehicle | 221 |
-| 47 | MISSION_ACK | vehicle -> GCS | 153 |
-| 73 | MISSION_ITEM_INT | GCS -> vehicle | 38 |
+| 43 | MISSION_REQUEST_LIST | GCS -> vehicle | 132 |
+| 44 | MISSION_COUNT | both | 221 |
+| 47 | MISSION_ACK | both | 153 |
+| 73 | MISSION_ITEM_INT | both | 38 |
 | 74 | VFR_HUD | vehicle -> GCS | 20 |
 | 76 | COMMAND_LONG | GCS -> vehicle | 152 |
 | 77 | COMMAND_ACK | vehicle -> GCS | 143 |
@@ -244,6 +252,10 @@ Plain text, one item per line, `#` starts a comment, keywords are case-insensiti
 | `waypoint LAT LON ALT [HOLD_S]` | 16 | `HOLD_S` is param1 |
 | `land [LAT LON]` | 21 | no coordinates = land in place |
 | `rtl` | 20 | |
+
+A download requests the items one at a time, asks again up to 5 times (1 s apart) for a missing reply and drops duplicate or out-of-order items. Missions above 700 items are refused. Replies count only if they come from the address and component that commands are sent to and are addressed to this station.
+
+`download` refuses to save an item that the format cannot hold (another command, frame or parameter) instead of dropping data. `verify` tolerates a difference of 1e-7 degrees in coordinates and 0.01 in altitudes and parameters. Readback is tested against `mavsim` only; an autopilot that rewrites items, or stores home as item 0 as ArduPilot does, will be reported as a mismatch.
 
 ### Telemetry log (`.tlog`)
 
@@ -264,12 +276,12 @@ ctest --test-dir build --output-on-failure
 |---|---|
 | `test_frame` | CRC check value, golden frames from pymavlink (parse + serialize), resync after corruption, split input, signatures, truncation |
 | `test_messages` | round-trip of every message, zero-fill of truncated payloads |
-| `test_mission` | file parser errors with line numbers, upload handshake, retries, timeouts |
+| `test_mission` | file parser errors with line numbers, upload and download handshakes, lost/duplicate/out-of-order items, retries, timeouts, saving and comparing |
 | `test_stats_tlog_link` | loss across sequence wrap, rates, latency, tlog layout, real UDP sockets, replay timing |
 | `test_sim` | telemetry streams, arming rules, takeoff, land, RTL, mission flight, loss model, determinism |
 | `test_station` | vehicle tracking, ACK/retry/timeout, link lost/restored, record-then-replay, dashboard rendering |
 | `test_cli_script` | option parsing, script parsing and execution against the simulator |
-| `e2e_udp` | `mavsim` and `mavgcs` over UDP: fly, record, replay, frame counts match |
+| `e2e_udp` | `mavsim` and `mavgcs` over UDP: upload, verify, download, fly, record, replay, frame counts match |
 
 CI runs GCC and Clang in Release with `-Werror`, a GCC ASan/UBSan job, `cppcheck` and `clang-tidy` (see `.clang-tidy`), line coverage (published as the badge above) and CodeQL. Tagged releases (`v*`) build `linux-x86_64` and `linux-aarch64` tarballs with checksums.
 
@@ -297,7 +309,7 @@ include/mavgs/        public headers
   link.hpp            Link interface, UdpLink, ReplayLink
   tlog.hpp            .tlog writer/reader
   stats.hpp           loss, rates, latency
-  mission.hpp         mission file parser, upload state machine
+  mission.hpp         mission file reader/writer, upload and download state machines
   vehicle_state.hpp   telemetry aggregation and mode names
   station.hpp         ground station core (commands, ACKs, events)
   sim.hpp             vehicle simulator
@@ -324,7 +336,7 @@ tools/                gen_crc_extra.py (regenerates the CRC_EXTRA table)
 - [x] Mission upload from text file
 - [x] Recording and replay (.tlog)
 - [x] Built-in simulator with packet-loss model
-- [ ] Mission download and readback
+- [x] Mission download and readback
 - [ ] Parameter read/write
 - [ ] Serial and TCP links
 - [ ] MAVLink 2 signing verification
