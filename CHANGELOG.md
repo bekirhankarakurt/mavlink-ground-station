@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Mission download (MISSION_REQUEST_LIST/COUNT/REQUEST_INT/ITEM_INT/ACK) with timeout, bounded retries and a
+  700-item limit. Replies are accepted only from the command peer and target.
+- Script steps `verify:FILE` (compare the vehicle's mission with a file) and `download:FILE` (save it).
+- `mavsim` answers mission download requests.
+
 ## [1.0.0] - 2026-11-04
 
 ### Added
