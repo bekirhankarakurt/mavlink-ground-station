@@ -184,6 +184,17 @@ CommandAck CommandAck::read(Reader& r) {
   return m;
 }
 
+void MissionRequestList::write(Writer& w) const {
+  w.put(target_system);
+  w.put(target_component);
+}
+MissionRequestList MissionRequestList::read(Reader& r) {
+  MissionRequestList m;
+  m.target_system = r.get<std::uint8_t>();
+  m.target_component = r.get<std::uint8_t>();
+  return m;
+}
+
 void MissionCount::write(Writer& w) const {
   w.put(count);
   w.put(target_system);

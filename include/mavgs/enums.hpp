@@ -47,7 +47,7 @@ enum class MavResult : std::uint8_t {
 
 enum class MavFrame : std::uint8_t { Mission = 2, GlobalRelativeAltInt = 6 };
 
-enum class MissionResult : std::uint8_t { Accepted = 0, Error = 1, InvalidSequence = 13 };
+enum class MissionResult : std::uint8_t { Accepted = 0, Error = 1, NoSpace = 4, InvalidSequence = 13 };
 
 /// PX4 custom_mode packing: main mode in byte 2, sub mode in byte 3.
 namespace px4 {
