@@ -66,6 +66,8 @@ void save_mission(const std::string& path, const std::vector<MissionItem>& items
 
 /// Client side of the MAVLink mission upload protocol
 /// (COUNT -> REQUEST_INT -> ITEM_INT ... -> ACK) with retry on timeout.
+/// An accepting ACK counts only once every item was requested and sent; earlier it
+/// can only be left over from a previous upload. A refusing ACK counts at any time.
 /// Pure state machine: it returns messages to send and never touches I/O.
 class MissionUploader {
  public:
@@ -89,6 +91,7 @@ class MissionUploader {
   [[nodiscard]] State state() const { return state_; }
   [[nodiscard]] const std::string& error() const { return error_; }
   [[nodiscard]] std::size_t total() const { return items_.size(); }
+  /// Items requested in sequence and sent so far; a repeated or skipping request does not count.
   [[nodiscard]] std::size_t sent() const { return sent_; }
 
  private:
