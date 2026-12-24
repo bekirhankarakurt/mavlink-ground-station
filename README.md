@@ -276,10 +276,10 @@ ctest --test-dir build --output-on-failure
 |---|---|
 | `test_frame` | CRC check value, golden frames from pymavlink (parse + serialize), resync after corruption, split input, signatures, truncation |
 | `test_messages` | round-trip of every message, zero-fill of truncated payloads |
-| `test_mission` | file parser errors with line numbers, upload and download handshakes, lost/duplicate/out-of-order items, retries, timeouts, saving and comparing |
+| `test_mission` | file parser errors with line numbers, upload and download handshakes, lost/duplicate/out-of-order items, premature ACKs, retries, timeouts, saving and comparing |
 | `test_stats_tlog_link` | loss across sequence wrap, rates, latency, tlog layout, real UDP sockets, replay timing |
 | `test_sim` | telemetry streams, arming rules, takeoff, land, RTL, mission flight, repeated final upload item, loss model, determinism |
-| `test_station` | vehicle tracking, ACK/retry/timeout, link lost/restored, lost final upload ACK, mission message addressing, record-then-replay, dashboard rendering |
+| `test_station` | vehicle tracking, ACK/retry/timeout, link lost/restored, lost and late upload ACKs, mission message addressing, record-then-replay, dashboard rendering |
 | `test_cli_script` | option parsing, script parsing and execution against the simulator |
 | `e2e_udp` | `mavsim` and `mavgcs` over UDP: upload, verify, download, fly, record, replay, frame counts match |
 
