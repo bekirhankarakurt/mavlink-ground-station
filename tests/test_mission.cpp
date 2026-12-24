@@ -152,6 +152,60 @@ TEST(uploader_fails_on_rejection_and_bad_request) {
   CHECK(c.state() == MissionUploader::State::Failed);
 }
 
+TEST(uploader_ignores_success_before_every_item_was_sent) {
+  MissionUploader up(1, 1);
+  const Message accepted = MissionAck{255, 190, 0};
+  (void)up.start(three_items(), 0);
+  CHECK(up.on_message(accepted, 10).empty());
+  CHECK(up.state() == MissionUploader::State::Uploading);
+  CHECK_EQ(up.sent(), std::size_t{0});
+
+  // The stray ACK does not postpone the retry of the count.
+  const auto retry = up.poll(MissionUploader::kRetryUs);
+  CHECK(std::holds_alternative<MissionCount>(retry.at(0)));
+
+  for (std::uint16_t seq = 0; seq < 3; ++seq) {
+    CHECK(up.on_message(accepted, 2'000'000).empty());
+    CHECK(up.state() == MissionUploader::State::Uploading);
+    CHECK_EQ(up.sent(), std::size_t{seq});
+    CHECK_EQ(up.on_message(MissionRequestInt{seq, 255, 190}, 2'000'000).size(), std::size_t{1});
+  }
+  (void)up.on_message(accepted, 2'000'000);
+  CHECK(up.state() == MissionUploader::State::Done);
+}
+
+TEST(uploader_does_not_count_repeated_or_skipping_requests) {
+  MissionUploader up(1, 1);
+  (void)up.start(three_items(), 0);
+  // Left over from the previous upload: a request for the final item and its ACK.
+  CHECK_EQ(up.on_message(MissionRequestInt{2, 255, 190}, 10).size(), std::size_t{1});
+  (void)up.on_message(MissionAck{255, 190, 0}, 10);
+  CHECK(up.state() == MissionUploader::State::Uploading);
+  CHECK_EQ(up.sent(), std::size_t{0});
+
+  for (const std::uint16_t seq : std::vector<std::uint16_t>{0, 0, 1, 1}) {
+    (void)up.on_message(MissionRequestInt{seq, 255, 190}, 20);
+  }
+  (void)up.on_message(MissionAck{255, 190, 0}, 20);
+  CHECK(up.state() == MissionUploader::State::Uploading);
+  CHECK_EQ(up.sent(), std::size_t{2});
+
+  (void)up.on_message(MissionRequestInt{2, 255, 190}, 30);
+  (void)up.on_message(MissionAck{255, 190, 0}, 30);
+  CHECK(up.state() == MissionUploader::State::Done);
+}
+
+TEST(uploader_accepts_a_refusal_at_any_time) {
+  for (std::uint16_t sent = 0; sent <= 3; ++sent) {
+    MissionUploader up(1, 1);
+    (void)up.start(three_items(), 0);
+    for (std::uint16_t seq = 0; seq < sent; ++seq) (void)up.on_message(MissionRequestInt{seq, 255, 190}, 10);
+    (void)up.on_message(MissionAck{255, 190, 4}, 20);
+    CHECK(up.state() == MissionUploader::State::Failed);
+    CHECK(up.error().find("result 4") != std::string::npos);
+  }
+}
+
 TEST(uploader_ignores_traffic_when_idle) {
   MissionUploader up(1, 1);
   CHECK(up.on_message(MissionRequestInt{0, 255, 190}, 0).empty());

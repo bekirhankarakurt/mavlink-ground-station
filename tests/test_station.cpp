@@ -397,6 +397,38 @@ TEST(station_upload_survives_a_lost_final_ack) {
   CHECK_EQ(received, 1);  // the repeats do not store the mission again
 }
 
+TEST(station_late_ack_does_not_complete_the_next_upload) {
+  testing_support::LoopLink link;
+  Station station(link, {});
+  Packer vehicle(1, 1);
+  Heartbeat hb;
+  hb.type = 2;
+  hb.autopilot = 12;
+  std::uint64_t now_us = 1'000'000;
+  const auto receive = [&](const Message& message) {
+    link.inbox.push_back(vehicle.pack(message));
+    now_us += 10'000;
+    station.service(now_us, std::chrono::milliseconds(0));
+  };
+  receive(hb);
+  CHECK(station.upload_mission({MissionItem{}}));
+  receive(MissionRequestInt{0, 255, 190});
+  receive(MissionAck{255, 190, 0});
+  CHECK(station.uploader().state() == MissionUploader::State::Done);
+  CHECK_EQ(station.mission_size(), std::size_t{1});
+
+  CHECK(station.upload_mission({MissionItem{}, MissionItem{}}));
+  receive(MissionAck{255, 190, 0});  // the duplicate of the first upload
+  CHECK(station.uploader().state() == MissionUploader::State::Uploading);
+  CHECK_EQ(station.mission_size(), std::size_t{1});
+
+  receive(MissionRequestInt{0, 255, 190});
+  receive(MissionRequestInt{1, 255, 190});
+  receive(MissionAck{255, 190, 0});
+  CHECK(station.uploader().state() == MissionUploader::State::Done);
+  CHECK_EQ(station.mission_size(), std::size_t{2});
+}
+
 TEST(station_upload_accepts_only_the_command_target) {
   testing_support::LoopLink link;
   Station station(link, {});

@@ -266,7 +266,7 @@ std::vector<Message> MissionUploader::on_message(const Message& message, std::ui
            std::to_string(items_.size()));
       return {};
     }
-    sent_ = std::max<std::size_t>(sent_, request->seq + std::size_t{1});
+    if (request->seq == sent_) ++sent_;
     retries_ = 0;
     last_tx_us_ = now_us;
     last_tx_ = to_wire(items_[request->seq], request->seq, target_system_, target_component_);
@@ -274,8 +274,8 @@ std::vector<Message> MissionUploader::on_message(const Message& message, std::ui
   }
   if (const auto* ack = std::get_if<MissionAck>(&message)) {
     if (ack->type == static_cast<std::uint8_t>(MissionResult::Accepted)) {
-      sent_ = items_.size();
-      state_ = State::Done;
+      // The vehicle accepts after the final item, so an earlier ACK is a late duplicate.
+      if (sent_ == items_.size()) state_ = State::Done;
     } else {
       fail("vehicle rejected mission (result " + std::to_string(ack->type) + ")");
     }
