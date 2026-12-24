@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <iomanip>
 #include <sstream>
 
 #include "mavgs/enums.hpp"
@@ -41,6 +42,68 @@ void expect_args(const std::vector<std::string>& t, std::size_t min, std::size_t
   const std::size_t args = t.size() - 1;
   if (args < min || args > max) {
     throw MissionParseError(line, "usage: " + std::string(usage));
+  }
+}
+
+bool close_enough(float a, float b) {
+  constexpr float kTolerance = 0.01F;
+  if (std::isnan(a) || std::isnan(b)) return std::isnan(a) && std::isnan(b);
+  return a == b || std::fabs(a - b) <= kTolerance;
+}
+
+bool close_enough(std::int32_t a, std::int32_t b) {
+  return std::llabs(static_cast<long long>(a) - static_cast<long long>(b)) <= 1;
+}
+
+/// Name of the first field that differs, or nullptr.
+const char* differing_field(const MissionItem& a, const MissionItem& b) {
+  if (a.command != b.command) return "command";
+  if (a.frame != b.frame) return "frame";
+  if (!close_enough(a.param1, b.param1)) return "param1";
+  if (!close_enough(a.param2, b.param2)) return "param2";
+  if (!close_enough(a.param3, b.param3)) return "param3";
+  if (!close_enough(a.param4, b.param4)) return "param4";
+  if (!close_enough(a.x, b.x)) return "latitude";
+  if (!close_enough(a.y, b.y)) return "longitude";
+  if (!close_enough(a.z, b.z)) return "altitude";
+  return nullptr;
+}
+
+std::string format_position(const MissionItem& item) {
+  std::ostringstream out;
+  out << std::fixed << std::setprecision(7) << (item.x / 1e7) << ' ' << (item.y / 1e7);
+  return out.str();
+}
+
+/// One line of the mission format, empty for an unknown command. Fields without
+/// a place in the format are left out; the caller checks that none were needed.
+std::string format_item(const MissionItem& item) {
+  std::ostringstream out;
+  out << std::setprecision(9);  // enough digits to restore any float
+  switch (static_cast<MavCmd>(item.command)) {
+    case MavCmd::NavTakeoff: out << "takeoff " << item.z; break;
+    case MavCmd::NavWaypoint:
+      out << "waypoint " << format_position(item) << ' ' << item.z;
+      if (item.param1 != 0.0F) out << ' ' << item.param1;
+      break;
+    case MavCmd::NavLand:
+      out << "land";
+      if (item.x != 0 || item.y != 0) out << ' ' << format_position(item);
+      break;
+    case MavCmd::NavReturnToLaunch: out << "rtl"; break;
+    default: break;
+  }
+  return out.str();
+}
+
+/// True if reading `line` back gives exactly `item`.
+bool restores(const std::string& line, const MissionItem& item) {
+  try {
+    std::istringstream in(line);
+    const auto parsed = parse_mission(in);
+    return parsed.size() == 1 && parsed.front() == item;
+  } catch (const MissionParseError&) {
+    return false;
   }
 }
 
@@ -102,6 +165,56 @@ std::vector<MissionItem> load_mission(const std::string& path) {
   std::ifstream in(path);
   if (!in) throw std::runtime_error("cannot open mission file: " + path);
   return parse_mission(in);
+}
+
+std::string format_mission(const std::vector<MissionItem>& items) {
+  std::string text;
+  for (std::size_t i = 0; i < items.size(); ++i) {
+    const std::string line = format_item(items[i]);
+    if (!restores(line, items[i])) {
+      throw std::runtime_error("item " + std::to_string(i) + " (command " +
+                               std::to_string(items[i].command) +
+                               ") cannot be expressed in the mission file format");
+    }
+    text += line + '\n';
+  }
+  return text;
+}
+
+void save_mission(const std::string& path, const std::vector<MissionItem>& items) {
+  const std::string text = format_mission(items);
+  std::ofstream out(path);
+  out << text;
+  out.close();
+  if (!out) throw std::runtime_error("cannot write mission file: " + path);
+}
+
+std::optional<std::string> mission_difference(const std::vector<MissionItem>& expected,
+                                              const std::vector<MissionItem>& actual) {
+  if (expected.size() != actual.size()) {
+    return "expected " + std::to_string(expected.size()) + " items, vehicle has " +
+           std::to_string(actual.size());
+  }
+  for (std::size_t i = 0; i < expected.size(); ++i) {
+    if (const char* field = differing_field(expected[i], actual[i]); field != nullptr) {
+      return "item " + std::to_string(i) + ": " + field + " differs";
+    }
+  }
+  return std::nullopt;
+}
+
+MissionItem from_wire(const MissionItemInt& wire) {
+  MissionItem item;
+  item.command = wire.command;
+  item.frame = wire.frame;
+  item.param1 = wire.param1;
+  item.param2 = wire.param2;
+  item.param3 = wire.param3;
+  item.param4 = wire.param4;
+  item.x = wire.x;
+  item.y = wire.y;
+  item.z = wire.z;
+  return item;
 }
 
 MissionItemInt to_wire(const MissionItem& item, std::uint16_t seq, std::uint8_t target_system,
@@ -174,6 +287,87 @@ std::vector<Message> MissionUploader::poll(std::uint64_t now_us) {
   if (state_ != State::Uploading || now_us - last_tx_us_ < kRetryUs) return {};
   if (retries_ >= kMaxRetries) {
     fail("upload timed out");
+    return {};
+  }
+  ++retries_;
+  last_tx_us_ = now_us;
+  return {last_tx_};
+}
+
+void MissionDownloader::fail(std::string reason) {
+  state_ = State::Failed;
+  error_ = std::move(reason);
+}
+
+std::vector<Message> MissionDownloader::request(const Message& message, std::uint64_t now_us) {
+  retries_ = 0;
+  last_tx_us_ = now_us;
+  last_tx_ = message;
+  return {last_tx_};
+}
+
+std::vector<Message> MissionDownloader::request_next(std::uint64_t now_us) {
+  return request(MissionRequestInt{static_cast<std::uint16_t>(items_.size()), target_system_, target_component_},
+                 now_us);
+}
+
+Message MissionDownloader::ack(MissionResult result) const {
+  return MissionAck{target_system_, target_component_, static_cast<std::uint8_t>(result)};
+}
+
+std::vector<Message> MissionDownloader::start(std::uint64_t now_us) {
+  items_.clear();
+  total_ = 0;
+  error_.clear();
+  state_ = State::Counting;
+  return request(MissionRequestList{target_system_, target_component_}, now_us);
+}
+
+std::vector<Message> MissionDownloader::on_count(const MissionCount& count, std::uint64_t now_us) {
+  if (state_ == State::Receiving) {
+    // A repeated count is the answer to a retried request; a new one means the mission was replaced.
+    if (count.count != total_) fail("mission changed during download");
+    return {};
+  }
+  if (count.count > kMaxMissionItems) {
+    fail("vehicle reports " + std::to_string(count.count) + " items (max " +
+         std::to_string(kMaxMissionItems) + ")");
+    return {ack(MissionResult::NoSpace)};
+  }
+  total_ = count.count;
+  if (total_ == 0) {
+    state_ = State::Done;
+    return {ack(MissionResult::Accepted)};
+  }
+  state_ = State::Receiving;
+  return request_next(now_us);
+}
+
+std::vector<Message> MissionDownloader::on_item(const MissionItemInt& item, std::uint64_t now_us) {
+  if (state_ != State::Receiving || item.seq != items_.size()) return {};
+  items_.push_back(from_wire(item));
+  if (items_.size() < total_) return request_next(now_us);
+  state_ = State::Done;
+  return {ack(MissionResult::Accepted)};
+}
+
+std::vector<Message> MissionDownloader::on_message(const Message& message, std::uint64_t now_us) {
+  if (!active()) return {};
+  if (const auto* count = std::get_if<MissionCount>(&message)) return on_count(*count, now_us);
+  if (const auto* item = std::get_if<MissionItemInt>(&message)) return on_item(*item, now_us);
+  if (const auto* result = std::get_if<MissionAck>(&message)) {
+    // The vehicle only acknowledges a download to refuse it; a stray success is not for us.
+    if (result->type != static_cast<std::uint8_t>(MissionResult::Accepted)) {
+      fail("vehicle refused download (result " + std::to_string(result->type) + ")");
+    }
+  }
+  return {};
+}
+
+std::vector<Message> MissionDownloader::poll(std::uint64_t now_us) {
+  if (!active() || now_us - last_tx_us_ < kRetryUs) return {};
+  if (retries_ >= kMaxRetries) {
+    fail("download timed out after " + std::to_string(items_.size()) + " items");
     return {};
   }
   ++retries_;
