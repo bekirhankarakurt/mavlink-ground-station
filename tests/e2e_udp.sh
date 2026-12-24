@@ -16,10 +16,12 @@ SIM_PORT=14680
 SIM_PID=$!
 
 "$BIN_DIR/mavgcs" --ui log --port "$GCS_PORT" --record "$WORK/run.tlog" --duration 50 \
-  --script "mission:$SRC_DIR/examples/mission_square.txt,arm,start,wait-disarmed" \
+  --script "mission:$SRC_DIR/examples/mission_square.txt,verify:$SRC_DIR/examples/mission_square.txt,download:$WORK/readback.txt,arm,start,wait-disarmed" \
   >"$WORK/gcs.log" 2>&1
 
 grep -q "mission uploaded: 6 items" "$WORK/gcs.log"
+grep -q "mission verified: 6 items match" "$WORK/gcs.log"
+[ "$(wc -l <"$WORK/readback.txt")" -eq 6 ]
 grep -q "vehicle disarmed" "$WORK/gcs.log"
 grep -q "Landed, disarmed" "$WORK/sim.log"
 
