@@ -136,8 +136,7 @@ void Station::handle(const Frame& frame, const Message& message) {
     }
   } else if (is_download_reply(frame, message)) {
     relay_downloader(downloader_.on_message(message, now_us_));
-  } else if (std::holds_alternative<MissionRequestInt>(message) ||
-             std::holds_alternative<MissionAck>(message)) {
+  } else if (is_upload_reply(frame, message)) {
     relay_uploader(uploader_.on_message(message, now_us_));
   } else {
     vehicle_.apply(message, now_us_);
@@ -170,15 +169,25 @@ void Station::relay_downloader(const std::vector<Message>& messages) {
   }
 }
 
+template <typename M>
+bool Station::is_mission_reply(const Frame& frame, const M& message) const {
+  return frame.sysid == vehicle_.sysid && frame.compid == vehicle_.compid && link_.from_peer() &&
+         message.target_system == config_.sysid &&
+         (message.target_component == config_.compid || message.target_component == 0);
+}
+
 bool Station::is_download_reply(const Frame& frame, const Message& message) const {
-  if (!downloader_.active() || frame.compid != vehicle_.compid || !link_.from_peer()) return false;
-  const auto for_us = [this](const auto& m) {
-    return m.target_system == config_.sysid &&
-           (m.target_component == config_.compid || m.target_component == 0);
-  };
-  if (const auto* count = std::get_if<MissionCount>(&message)) return for_us(*count);
-  if (const auto* item = std::get_if<MissionItemInt>(&message)) return for_us(*item);
-  if (const auto* ack = std::get_if<MissionAck>(&message)) return for_us(*ack);
+  if (!downloader_.active()) return false;
+  if (const auto* count = std::get_if<MissionCount>(&message)) return is_mission_reply(frame, *count);
+  if (const auto* item = std::get_if<MissionItemInt>(&message)) return is_mission_reply(frame, *item);
+  if (const auto* ack = std::get_if<MissionAck>(&message)) return is_mission_reply(frame, *ack);
+  return false;
+}
+
+bool Station::is_upload_reply(const Frame& frame, const Message& message) const {
+  if (uploader_.state() != MissionUploader::State::Uploading) return false;
+  if (const auto* request = std::get_if<MissionRequestInt>(&message)) return is_mission_reply(frame, *request);
+  if (const auto* ack = std::get_if<MissionAck>(&message)) return is_mission_reply(frame, *ack);
   return false;
 }
 

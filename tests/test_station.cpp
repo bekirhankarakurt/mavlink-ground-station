@@ -1,4 +1,5 @@
 #include <sstream>
+#include <utility>
 
 #include "check.hpp"
 #include "harness.hpp"
@@ -358,4 +359,102 @@ TEST(station_download_accepts_only_the_command_target) {
   station.service(1'300'000, std::chrono::milliseconds(0));
   CHECK(station.downloader().state() == MissionDownloader::State::Receiving);
   CHECK_EQ(station.downloader().total(), std::size_t{5});
+}
+
+TEST(station_upload_survives_a_lost_final_ack) {
+  const auto items = load_from_text("takeoff 10\nwaypoint 47.3977 8.5456 20 3\nrtl\n");
+  Harness h;
+  h.run(2);
+  CHECK(h.station.upload_mission(items));
+
+  // Loses the first two acknowledgements, so the final item has to be repeated twice.
+  Parser parser;
+  int acks = 0;
+  const auto end = h.now_us + 10'000'000;
+  while (h.station.uploader().state() == MissionUploader::State::Uploading && h.now_us < end) {
+    h.now_us += 20'000;
+    h.station.service(h.now_us, std::chrono::milliseconds(0));
+    for (const auto& datagram : h.link.sent) {
+      for (auto& reply : h.sim.handle(datagram)) {
+        const auto frames = parser.feed(reply);
+        const bool is_ack = !frames.empty() && frames.front().frame.msgid == 47;
+        if (is_ack && ++acks <= 2) continue;
+        h.link.inbox.push_back(std::move(reply));
+      }
+    }
+    h.link.sent.clear();
+    for (auto& frame : h.sim.step(h.now_us)) h.link.inbox.push_back(std::move(frame));
+  }
+  CHECK_EQ(acks, 3);
+  CHECK(h.station.uploader().state() == MissionUploader::State::Done);
+  CHECK_EQ(h.sim.mission_size(), items.size());
+
+  h.run(0.5);
+  int received = 0;
+  for (const auto& e : h.station.events()) {
+    if (e.text.find("Mission received") != std::string::npos) ++received;
+  }
+  CHECK_EQ(received, 1);  // the repeats do not store the mission again
+}
+
+TEST(station_upload_accepts_only_the_command_target) {
+  testing_support::LoopLink link;
+  Station station(link, {});
+  Packer vehicle(1, 1);
+  Packer other_system(2, 1);
+  Packer other_component(1, 200);
+  Heartbeat hb;
+  hb.type = 2;
+  hb.autopilot = 12;
+  link.inbox.push_back(vehicle.pack(hb));
+  station.service(1'000'000, std::chrono::milliseconds(0));
+  CHECK(station.upload_mission({MissionItem{}}));
+  link.sent.clear();
+
+  const auto items_sent = [&] {
+    Parser parser;
+    int count = 0;
+    for (const auto& datagram : link.sent) {
+      for (const auto& parsed : parser.feed(datagram)) {
+        if (parsed.frame.msgid == 73) ++count;
+      }
+    }
+    return count;
+  };
+  const auto untouched = [&] {
+    return station.uploader().state() == MissionUploader::State::Uploading &&
+           station.uploader().sent() == 0 && items_sent() == 0;
+  };
+
+  // An accepting ACK, a refusing ACK and a request, each of which would change the upload.
+  const std::vector<Message> for_us{MissionRequestInt{0, 255, 190}, MissionAck{255, 190, 0},
+                                    MissionAck{255, 190, 1}};
+  for (const auto& message : for_us) {
+    link.inbox.push_back(other_system.pack(message));
+    link.inbox.push_back(other_component.pack(message));
+  }
+  // From the vehicle, but for another station, another component or nobody in particular.
+  for (const auto& [system, component] :
+       std::vector<std::pair<std::uint8_t, std::uint8_t>>{{254, 190}, {255, 191}, {0, 0}}) {
+    link.inbox.push_back(vehicle.pack(MissionRequestInt{0, system, component}));
+    link.inbox.push_back(vehicle.pack(MissionAck{system, component, 0}));
+    link.inbox.push_back(vehicle.pack(MissionAck{system, component, 1}));
+  }
+  station.service(1'100'000, std::chrono::milliseconds(0));
+  CHECK(link.inbox.empty());
+  CHECK(untouched());
+
+  link.set_from_peer(false);  // right ids, wrong address
+  for (const auto& message : for_us) link.inbox.push_back(vehicle.pack(message));
+  station.service(1'200'000, std::chrono::milliseconds(0));
+  CHECK(link.inbox.empty());
+  CHECK(untouched());
+
+  link.set_from_peer(true);
+  link.inbox.push_back(vehicle.pack(MissionRequestInt{0, 255, 190}));
+  station.service(1'300'000, std::chrono::milliseconds(0));
+  CHECK_EQ(items_sent(), 1);
+  link.inbox.push_back(vehicle.pack(MissionAck{255, 0, 0}));  // every component of this station
+  station.service(1'400'000, std::chrono::milliseconds(0));
+  CHECK(station.uploader().state() == MissionUploader::State::Done);
 }

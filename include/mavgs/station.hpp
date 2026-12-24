@@ -86,8 +86,11 @@ class Station {
   void log(std::string text);
   void relay_uploader(const std::vector<Message>& messages);
   void relay_downloader(const std::vector<Message>& messages);
-  /// Download replies must come from the command peer and be addressed to this station.
+  /// Mission messages must come from the command peer and be addressed to this station.
+  template <typename M>
+  [[nodiscard]] bool is_mission_reply(const Frame& frame, const M& message) const;
   [[nodiscard]] bool is_download_reply(const Frame& frame, const Message& message) const;
+  [[nodiscard]] bool is_upload_reply(const Frame& frame, const Message& message) const;
   /// Logs why a mission transfer cannot start now, if it cannot.
   [[nodiscard]] bool transfer_ready(const std::string& label);
 
