@@ -204,6 +204,52 @@ TEST(sim_answers_ping_requests) {
   CHECK_EQ(pong.target_system, std::uint8_t{255});
 }
 
+TEST(sim_answers_parameter_list_read_and_set) {
+  VehicleSim sim(SimConfig{});
+  Packer gcs(255, 190);
+  const auto ask = [&](const Message& message) {
+    Parser parser;
+    std::vector<Message> replies;
+    for (const auto& datagram : sim.handle(gcs.pack(message))) {
+      for (const auto& parsed : parser.feed(datagram)) {
+        if (const auto reply = decode(parsed.frame)) replies.push_back(*reply);
+      }
+    }
+    return replies;
+  };
+  const auto list = ask(ParamRequestList{1, 1});
+  CHECK_EQ(list.size(), sim.parameters().size());
+  CHECK(std::holds_alternative<ParamValue>(list.at(0)));
+  CHECK_EQ(std::get<ParamValue>(list.at(0)).param_count, static_cast<std::uint16_t>(sim.parameters().size()));
+
+  ParamRequestRead by_name;
+  by_name.param_index = -1;
+  by_name.target_system = 1;
+  by_name.target_component = 1;
+  by_name.param_id = "ABCDEFGHIJKLMNOP";
+  const auto named = ask(by_name);
+  CHECK_EQ(named.size(), std::size_t{1});
+  CHECK_EQ(std::get<ParamValue>(named.at(0)).param_id, std::string("ABCDEFGHIJKLMNOP"));
+
+  ParamRequestRead by_index;
+  by_index.param_index = 0;
+  by_index.target_system = 1;
+  by_index.param_id = "";
+  const auto indexed = ask(by_index);
+  CHECK_EQ(std::get<ParamValue>(indexed.at(0)).param_index, std::uint16_t{0});
+
+  ParamSet set;
+  set.param_id = "MIS_TAKEOFF_ALT";
+  set.param_type = static_cast<std::uint8_t>(MavParamType::Real32);
+  set.param_value = 22.0F;
+  set.target_system = 1;
+  set.target_component = 1;
+  const auto echoed = ask(set);
+  CHECK_EQ(echoed.size(), std::size_t{1});
+  CHECK_NEAR(sim.parameter("MIS_TAKEOFF_ALT")->value, 22.0, 1e-6);
+  CHECK(ask(ParamRequestList{2, 1}).empty());
+}
+
 TEST(sim_answers_mission_download_requests) {
   VehicleSim sim(SimConfig{});
   Packer gcs(255, 190);

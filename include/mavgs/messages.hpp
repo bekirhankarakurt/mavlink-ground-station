@@ -180,10 +180,52 @@ struct Ping {
   [[nodiscard]] static Ping read(Reader& r);
 };
 
+/// Requests one parameter by name (param_index -1) or by index.
+struct ParamRequestRead {
+  static constexpr std::uint32_t kId = 20;
+  std::int16_t param_index = -1;
+  std::uint8_t target_system = 0;
+  std::uint8_t target_component = 0;
+  std::string param_id;  ///< at most 16 chars; need not be NUL terminated on the wire
+  void write(Writer& w) const;
+  [[nodiscard]] static ParamRequestRead read(Reader& r);
+};
+
+struct ParamRequestList {
+  static constexpr std::uint32_t kId = 21;
+  std::uint8_t target_system = 0;
+  std::uint8_t target_component = 0;
+  void write(Writer& w) const;
+  [[nodiscard]] static ParamRequestList read(Reader& r);
+};
+
+struct ParamValue {
+  static constexpr std::uint32_t kId = 22;
+  float param_value = 0;
+  std::uint16_t param_count = 0;
+  std::uint16_t param_index = 0;
+  std::string param_id;  ///< at most 16 chars; need not be NUL terminated on the wire
+  std::uint8_t param_type = 0;
+  void write(Writer& w) const;
+  [[nodiscard]] static ParamValue read(Reader& r);
+};
+
+struct ParamSet {
+  static constexpr std::uint32_t kId = 23;
+  float param_value = 0;
+  std::uint8_t target_system = 0;
+  std::uint8_t target_component = 0;
+  std::string param_id;  ///< at most 16 chars; need not be NUL terminated on the wire
+  std::uint8_t param_type = 0;
+  void write(Writer& w) const;
+  [[nodiscard]] static ParamSet read(Reader& r);
+};
+
 using Message =
     std::variant<Heartbeat, SysStatus, Attitude, GlobalPositionInt, GpsRawInt, VfrHud, CommandLong,
                  CommandAck, MissionRequestList, MissionCount, MissionRequestInt, MissionItemInt,
-                 MissionAck, MissionCurrent, StatusText, Ping>;
+                 MissionAck, MissionCurrent, StatusText, Ping, ParamRequestRead, ParamRequestList,
+                 ParamValue, ParamSet>;
 
 [[nodiscard]] std::uint32_t message_id(const Message& message);
 [[nodiscard]] Bytes encode_payload(const Message& message);

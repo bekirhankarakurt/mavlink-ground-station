@@ -14,6 +14,7 @@
 #include "mavgs/clock.hpp"
 #include "mavgs/dashboard.hpp"
 #include "mavgs/link.hpp"
+#include "mavgs/params.hpp"
 #include "mavgs/script.hpp"
 #include "mavgs/station.hpp"
 #include "mavgs/terminal.hpp"
@@ -44,6 +45,8 @@ std::vector<mavgs::OptionSpec> option_specs() {
       {"duration", "S", "exit after this many seconds", "run until quit"},
       {"sysid", "N", "system id used by this station", "255"},
       {"vehicle", "N", "track this vehicle system id", "first autopilot heard"},
+      {"param-encoding", "bytewise|cast", "parameter float encoding; default from HEARTBEAT autopilot",
+       "from HEARTBEAT"},
       {"no-color", "", "disable ANSI colors", ""},
       {"help", "", "show this help", ""},
   };
@@ -81,6 +84,16 @@ Options read_options(const mavgs::ArgParser& args) {
   o.station.sysid = static_cast<std::uint8_t>(args.get_number("sysid", 255, 1, 255));
   if (args.has("vehicle")) {
     o.station.vehicle_sysid = static_cast<std::uint8_t>(args.get_number("vehicle", 1, 1, 255));
+  }
+  if (args.has("param-encoding")) {
+    const std::string encoding = args.get("param-encoding");
+    if (encoding == "bytewise") {
+      o.station.param_encoding = mavgs::ParamEncoding::Bytewise;
+    } else if (encoding == "cast") {
+      o.station.param_encoding = mavgs::ParamEncoding::Cast;
+    } else {
+      throw std::invalid_argument("--param-encoding must be 'bytewise' or 'cast'");
+    }
   }
   if (!o.replay.empty() && !o.record.empty()) {
     throw std::invalid_argument("--record cannot be combined with --replay");

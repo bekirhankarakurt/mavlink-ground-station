@@ -31,7 +31,27 @@ double wrap_pi(double a) {
 }  // namespace
 
 VehicleSim::VehicleSim(SimConfig config)
-    : config_(config), packer_(config.sysid, config.compid), rng_(config.seed == 0 ? 1 : config.seed) {}
+    : config_(config), packer_(config.sysid, config.compid), rng_(config.seed == 0 ? 1 : config.seed) {
+  const auto add = [this](const char* name, MavParamType type, double value) {
+    Param p;
+    p.system = config_.sysid;
+    p.component = config_.compid;
+    p.name = name;
+    p.type = type;
+    p.value = value;
+    params_.push_back(p);
+  };
+  add("MIS_TAKEOFF_ALT", MavParamType::Real32, kDefaultTakeoff);
+  add("RTL_RETURN_ALT", MavParamType::Real32, kRtlAltitude);
+  add("MPC_XY_CRUISE", MavParamType::Real32, config_.cruise_speed);
+  add("BAT_N_CELLS", MavParamType::Uint8, 4);
+  add("COM_RC_IN_MODE", MavParamType::Int8, 1);
+  add("MAV_SYS_ID", MavParamType::Uint16, config_.sysid);
+  add("COM_DISARM_LAND", MavParamType::Int16, 2);
+  add("COM_FLTMODE1", MavParamType::Uint32, 0);
+  add("CAL_ACC0_ID", MavParamType::Int32, 0);
+  add("ABCDEFGHIJKLMNOP", MavParamType::Uint8, 7);  // 16-character name
+}
 
 double VehicleSim::next_random() {
   rng_ ^= rng_ << 13;
@@ -117,7 +137,7 @@ void VehicleSim::fly_towards(double target_n, double target_e, double target_up,
   double des_vn = 0;
   double des_ve = 0;
   if (dist > 0.05) {
-    const double speed = std::min(config_.cruise_speed, dist * 0.8);
+    const double speed = std::min(param_or("MPC_XY_CRUISE", config_.cruise_speed), dist * 0.8);
     des_vn = dn / dist * speed;
     des_ve = de / dist * speed;
   }
@@ -169,7 +189,7 @@ void VehicleSim::begin_mission_item() {
       say("Return to launch");
       mission_active_ = false;
       set_mode(Mode::Rtl);
-      target_up_ = std::max(up_, kRtlAltitude);
+      target_up_ = std::max(up_, param_or("RTL_RETURN_ALT", kRtlAltitude));
       break;
     default: break;
   }
@@ -237,7 +257,7 @@ void VehicleSim::advance_physics(double dt) {
       case Mode::Rtl: {
         const double home_dist = std::hypot(north_, east_);
         if (home_dist > kArriveRadius) {
-          fly_towards(0, 0, std::max(target_up_, kRtlAltitude), dt, kMaxDescent);
+          fly_towards(0, 0, std::max(target_up_, param_or("RTL_RETURN_ALT", kRtlAltitude)), dt, kMaxDescent);
         } else {
           fly_towards(0, 0, -1.0, dt, descent_limit());
           if (up_ <= 0.05) {
@@ -401,7 +421,8 @@ void VehicleSim::on_command(const CommandLong& cmd, std::vector<Message>& replie
       if (!armed_ || airborne()) {
         result = MavResult::Denied;
       } else {
-        const double amsl = std::isnan(cmd.param7) ? config_.home_alt_msl + kDefaultTakeoff : cmd.param7;
+        const double default_alt = param_or("MIS_TAKEOFF_ALT", kDefaultTakeoff);
+        const double amsl = std::isnan(cmd.param7) ? config_.home_alt_msl + default_alt : cmd.param7;
         target_up_ = std::clamp(amsl - config_.home_alt_msl, 2.0, 500.0);
         target_n_ = north_;
         target_e_ = east_;
@@ -424,7 +445,7 @@ void VehicleSim::on_command(const CommandLong& cmd, std::vector<Message>& replie
         result = MavResult::Denied;
       } else {
         mission_active_ = false;
-        target_up_ = std::max(up_, kRtlAltitude);
+        target_up_ = std::max(up_, param_or("RTL_RETURN_ALT", kRtlAltitude));
         set_mode(Mode::Rtl);
         say("Return to launch");
       }
@@ -503,7 +524,86 @@ void VehicleSim::on_message(const Frame& frame, const Message& message, std::vec
     } else {
       replies.emplace_back(MissionRequestInt{static_cast<std::uint16_t>(incoming_.size()), frame.sysid, frame.compid});
     }
+  } else if (const auto* plist = std::get_if<ParamRequestList>(&message)) {
+    on_param_list(*plist, frame, replies);
+  } else if (const auto* read = std::get_if<ParamRequestRead>(&message)) {
+    on_param_read(*read, frame, replies);
+  } else if (const auto* set = std::get_if<ParamSet>(&message)) {
+    on_param_set(*set, replies);
   }
+}
+
+const Param* VehicleSim::parameter(const std::string& name) const { return find_param(params_, name); }
+
+double VehicleSim::param_or(const char* name, double fallback) const {
+  const Param* p = parameter(name);
+  return p == nullptr ? fallback : p->value;
+}
+
+void VehicleSim::apply_param_side_effects(const Param& param) {
+  if (param.name == "MPC_XY_CRUISE") config_.cruise_speed = param.value;
+}
+
+ParamValue VehicleSim::param_value_msg(std::size_t index) const {
+  const Param& p = params_[index];
+  ParamValue m;
+  m.param_value = encode_param_value(p.value, p.type, ParamEncoding::Bytewise);
+  m.param_count = static_cast<std::uint16_t>(params_.size());
+  m.param_index = static_cast<std::uint16_t>(index);
+  m.param_id = p.name;
+  m.param_type = static_cast<std::uint8_t>(p.type);
+  return m;
+}
+
+void VehicleSim::on_param_list(const ParamRequestList& request, const Frame& /*frame*/,
+                               std::vector<Message>& replies) {
+  if (request.target_system != config_.sysid && request.target_system != 0) return;
+  if (request.target_component != config_.compid && request.target_component != 0) return;
+  for (std::size_t i = 0; i < params_.size(); ++i) replies.emplace_back(param_value_msg(i));
+}
+
+void VehicleSim::on_param_read(const ParamRequestRead& request, const Frame& /*frame*/,
+                               std::vector<Message>& replies) {
+  if (request.target_system != config_.sysid && request.target_system != 0) return;
+  if (request.target_component != config_.compid && request.target_component != 0) return;
+  if (request.param_index >= 0) {
+    const auto index = static_cast<std::size_t>(request.param_index);
+    if (index < params_.size()) replies.emplace_back(param_value_msg(index));
+    return;
+  }
+  if (const Param* p = parameter(request.param_id)) {
+    const auto index = static_cast<std::size_t>(p - params_.data());
+    replies.emplace_back(param_value_msg(index));
+  }
+}
+
+void VehicleSim::on_param_set(const ParamSet& request, std::vector<Message>& replies) {
+  if (request.target_system != config_.sysid && request.target_system != 0) return;
+  if (request.target_component != config_.compid && request.target_component != 0) return;
+  Param* found = nullptr;
+  std::size_t index = 0;
+  for (std::size_t i = 0; i < params_.size(); ++i) {
+    if (params_[i].name == request.param_id) {
+      found = &params_[i];
+      index = i;
+      break;
+    }
+  }
+  if (found == nullptr) return;
+  if (request.param_type == static_cast<std::uint8_t>(found->type)) {
+    try {
+      const double decoded =
+          decode_param_value(request.param_value, found->type, ParamEncoding::Bytewise);
+      if (param_value_fits_type(decoded, found->type)) {
+        found->value = decoded;
+        apply_param_side_effects(*found);
+      }
+    } catch (const std::invalid_argument&) {
+      replies.emplace_back(param_value_msg(index));
+      return;
+    }
+  }
+  replies.emplace_back(param_value_msg(index));
 }
 
 std::vector<Bytes> VehicleSim::handle(const Bytes& datagram) {

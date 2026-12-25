@@ -69,6 +69,18 @@ TEST(all_messages_roundtrip) {
   const auto item = roundtrip(MissionItemInt{1, 2, 3, 4, -5, 6, 7, 8, 16, 1, 1, 6, 0, 1});
   CHECK_EQ(item.x, -5);
   CHECK_EQ(item.command, std::uint16_t{16});
+  const auto pread = roundtrip(ParamRequestRead{-1, 1, 1, "MIS_TAKEOFF_ALT"});
+  CHECK_EQ(pread.param_index, std::int16_t{-1});
+  CHECK_EQ(pread.param_id, std::string("MIS_TAKEOFF_ALT"));
+  CHECK_EQ(roundtrip(ParamRequestRead{-1, 1, 1, "ABCDEFGHIJKLMNOP"}).param_id.size(), std::size_t{16});
+  CHECK_EQ(roundtrip(ParamRequestList{3, 4}).target_component, std::uint8_t{4});
+  const auto pval = roundtrip(ParamValue{10.0F, 8, 0, "MIS_TAKEOFF_ALT", 9});
+  CHECK_NEAR(pval.param_value, 10.0, 1e-6);
+  CHECK_EQ(pval.param_count, std::uint16_t{8});
+  CHECK_EQ(roundtrip(ParamValue{1.0F, 1, 0, "ABCDEFGHIJKLMNOP", 1}).param_id, std::string("ABCDEFGHIJKLMNOP"));
+  const auto pset = roundtrip(ParamSet{12.5F, 1, 1, "MIS_TAKEOFF_ALT", 9});
+  CHECK_NEAR(pset.param_value, 12.5, 1e-6);
+  CHECK_EQ(pset.param_type, std::uint8_t{9});
 }
 
 TEST(statustext_trims_and_truncates) {
@@ -88,7 +100,7 @@ TEST(legacy_mission_request_id_decodes_like_int_variant) {
 
 TEST(decode_ignores_unsupported_ids) {
   Frame frame;
-  frame.msgid = 22;  // PARAM_VALUE, valid MAVLink but not handled
+  frame.msgid = 2;  // SYSTEM_TIME, valid MAVLink but not handled
   CHECK(!decode(frame).has_value());
 }
 
@@ -96,4 +108,5 @@ TEST(message_id_matches_variant_alternative) {
   CHECK_EQ(message_id(Message{Heartbeat{}}), std::uint32_t{0});
   CHECK_EQ(message_id(Message{MissionRequestList{}}), std::uint32_t{43});
   CHECK_EQ(message_id(Message{MissionItemInt{}}), std::uint32_t{73});
+  CHECK_EQ(message_id(Message{ParamValue{}}), std::uint32_t{22});
 }

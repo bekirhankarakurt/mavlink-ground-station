@@ -46,7 +46,10 @@ Station::Station(Link& link, StationConfig config, TlogWriter* recorder)
       packer_(config.sysid, config.compid),
       uploader_(config.vehicle_sysid.value_or(1), 1),
       downloader_(config.vehicle_sysid.value_or(1), 1),
-      tracked_sysid_(config.vehicle_sysid) {}
+      params_(config.vehicle_sysid.value_or(1), 1),
+      tracked_sysid_(config.vehicle_sysid) {
+  apply_param_encoding();
+}
 
 void Station::log(std::string text) {
   events_.push_back({next_event_id_++, now_us_, std::move(text)});
@@ -58,6 +61,13 @@ bool Station::send(const Message& message) { return link_.send(packer_.pack(mess
 bool Station::vehicle_online() const {
   return vehicle_.seen && now_us_ - vehicle_.last_heartbeat_us < kLinkTimeoutUs;
 }
+
+ParamEncoding Station::param_encoding() const {
+  if (config_.param_encoding) return *config_.param_encoding;
+  return encoding_for_autopilot(vehicle_.autopilot);
+}
+
+void Station::apply_param_encoding() { params_.set_encoding(param_encoding()); }
 
 void Station::service(std::uint64_t now_us, std::chrono::milliseconds wait) {
   now_us_ = now_us;
@@ -110,6 +120,8 @@ void Station::handle(const Frame& frame, const Message& message) {
       vehicle_.compid = frame.compid;
       uploader_.set_target(frame.sysid, frame.compid);
       downloader_.set_target(frame.sysid, frame.compid);
+      params_.set_target(frame.sysid, frame.compid);
+      apply_param_encoding();
       if (first) was_online_ = true;
       const bool was_armed = vehicle_.armed();
       vehicle_.apply(message, now_us_);
@@ -138,6 +150,8 @@ void Station::handle(const Frame& frame, const Message& message) {
     relay_downloader(downloader_.on_message(message, now_us_));
   } else if (is_upload_reply(frame, message)) {
     relay_uploader(uploader_.on_message(message, now_us_));
+  } else if (is_param_reply(frame, message)) {
+    relay_params(params_.on_message(message, now_us_));
   } else {
     vehicle_.apply(message, now_us_);
   }
@@ -169,6 +183,24 @@ void Station::relay_downloader(const std::vector<Message>& messages) {
   }
 }
 
+void Station::relay_params(const std::vector<Message>& messages) {
+  for (const auto& m : messages) (void)send(m);
+  const auto state = params_.state();
+  if (state == last_param_state_) return;
+  last_param_state_ = state;
+  if (state == ParamManager::State::Done) {
+    if (!params_.params().empty() && params_.result().name.empty()) {
+      log("parameters downloaded: " + std::to_string(params_.params().size()));
+    } else if (!params_.result().name.empty()) {
+      log("parameter " + params_.result().name + " = " + format_param_value(params_.result()));
+    } else {
+      log("parameters downloaded: 0");
+    }
+  } else if (state == ParamManager::State::Failed) {
+    log("parameter transfer failed: " + params_.error());
+  }
+}
+
 template <typename M>
 bool Station::is_mission_reply(const Frame& frame, const M& message) const {
   return frame.sysid == vehicle_.sysid && frame.compid == vehicle_.compid && link_.from_peer() &&
@@ -189,6 +221,12 @@ bool Station::is_upload_reply(const Frame& frame, const Message& message) const 
   if (const auto* request = std::get_if<MissionRequestInt>(&message)) return is_mission_reply(frame, *request);
   if (const auto* ack = std::get_if<MissionAck>(&message)) return is_mission_reply(frame, *ack);
   return false;
+}
+
+bool Station::is_param_reply(const Frame& frame, const Message& message) const {
+  if (!params_.active()) return false;
+  if (!std::holds_alternative<ParamValue>(message)) return false;
+  return frame.sysid == vehicle_.sysid && frame.compid == vehicle_.compid && link_.from_peer();
 }
 
 void Station::periodic() {
@@ -221,6 +259,7 @@ void Station::periodic() {
 
   relay_uploader(uploader_.poll(now_us_));
   relay_downloader(downloader_.poll(now_us_));
+  relay_params(params_.poll(now_us_));
 
   if (command_status_ == CommandStatus::Pending && now_us_ - command_tx_us_ >= kCommandRetryUs) {
     if (command_attempts_ >= kCommandAttempts) {
@@ -332,6 +371,10 @@ bool Station::transfer_ready(const std::string& label) {
     log("mission download already in progress");
     return false;
   }
+  if (params_.active()) {
+    log("parameter transfer already in progress");
+    return false;
+  }
   return true;
 }
 
@@ -351,6 +394,40 @@ bool Station::upload_mission(std::vector<MissionItem> items) {
   last_upload_state_ = MissionUploader::State::Uploading;
   relay_uploader(out);
   return uploader_.state() == MissionUploader::State::Uploading;
+}
+
+bool Station::download_params() {
+  if (!transfer_ready("parameter download")) return false;
+  apply_param_encoding();
+  log("downloading parameters");
+  const auto out = params_.start_list(now_us_);
+  last_param_state_ = params_.state();
+  relay_params(out);
+  return params_.active();
+}
+
+bool Station::read_param(const std::string& name) {
+  if (!transfer_ready("parameter read")) return false;
+  apply_param_encoding();
+  log("reading parameter " + name);
+  const auto out = params_.start_read(name, now_us_);
+  last_param_state_ = params_.state();
+  relay_params(out);
+  return params_.active() || params_.state() == ParamManager::State::Done;
+}
+
+bool Station::set_param(const std::string& name, double value) {
+  if (!transfer_ready("parameter set")) return false;
+  apply_param_encoding();
+  log("setting parameter " + name);
+  const auto out = params_.start_set(name, value, now_us_);
+  last_param_state_ = params_.state();
+  relay_params(out);
+  if (params_.state() == ParamManager::State::Failed) {
+    log("parameter transfer failed: " + params_.error());
+    return false;
+  }
+  return params_.active() || params_.state() == ParamManager::State::Done;
 }
 
 }  // namespace mavgs

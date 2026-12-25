@@ -8,6 +8,7 @@
 #include "mavgs/frame.hpp"
 #include "mavgs/messages.hpp"
 #include "mavgs/mission.hpp"
+#include "mavgs/params.hpp"
 
 namespace mavgs {
 
@@ -49,6 +50,8 @@ class VehicleSim {
   [[nodiscard]] std::size_t mission_size() const { return mission_.size(); }
   [[nodiscard]] std::size_t mission_index() const { return mission_index_; }
   [[nodiscard]] std::uint64_t frames_dropped() const { return dropped_; }
+  [[nodiscard]] const std::vector<Param>& parameters() const { return params_; }
+  [[nodiscard]] const Param* parameter(const std::string& name) const;
 
  private:
   struct Stream {
@@ -66,6 +69,12 @@ class VehicleSim {
   void emit(const Message& message, std::vector<Bytes>& out);
   void on_command(const CommandLong& cmd, std::vector<Message>& replies);
   void on_message(const Frame& frame, const Message& message, std::vector<Message>& replies);
+  void on_param_list(const ParamRequestList& request, const Frame& frame, std::vector<Message>& replies);
+  void on_param_read(const ParamRequestRead& request, const Frame& frame, std::vector<Message>& replies);
+  void on_param_set(const ParamSet& request, std::vector<Message>& replies);
+  [[nodiscard]] ParamValue param_value_msg(std::size_t index) const;
+  [[nodiscard]] double param_or(const char* name, double fallback) const;
+  void apply_param_side_effects(const Param& param);
   [[nodiscard]] double next_random();
   [[nodiscard]] std::int32_t lat_e7() const;
   [[nodiscard]] std::int32_t lon_e7() const;
@@ -104,6 +113,7 @@ class VehicleSim {
   double hold_left_ = 0;
 
   std::vector<MissionItem> mission_;
+  std::vector<Param> params_;
   std::size_t mission_index_ = 0;
   bool mission_active_ = false;
 

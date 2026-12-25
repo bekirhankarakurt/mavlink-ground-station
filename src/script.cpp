@@ -1,5 +1,6 @@
 #include "mavgs/script.hpp"
 
+#include <cmath>
 #include <cstdlib>
 #include <sstream>
 #include <stdexcept>
@@ -49,6 +50,39 @@ std::vector<ScriptStep> parse_script(const std::string& text) {
         step.kind = name == "mission" ? ScriptStep::Kind::UploadMission : ScriptStep::Kind::VerifyMission;
         step.items = load_mission(arg);
       }
+    } else if (name == "params-save" || name == "params-load" || name == "params-diff") {
+      if (arg.empty()) {
+        throw std::invalid_argument("script step '" + name + "' needs an argument: <step>:<file>");
+      }
+      if (name == "params-save") {
+        step.kind = ScriptStep::Kind::ParamsSave;
+        step.path = arg;
+      } else {
+        step.kind = name == "params-load" ? ScriptStep::Kind::ParamsLoad : ScriptStep::Kind::ParamsDiff;
+        step.path = arg;
+      }
+    } else if (name == "param-get") {
+      if (arg.empty() || arg.size() > kParamIdMax) {
+        throw std::invalid_argument("script step 'param-get' needs a parameter name of 1..16 characters");
+      }
+      step.kind = ScriptStep::Kind::ParamGet;
+      step.name = arg;
+    } else if (name == "param-set") {
+      const auto eq = arg.find('=');
+      if (eq == std::string::npos || eq == 0 || eq + 1 >= arg.size()) {
+        throw std::invalid_argument("script step 'param-set' needs NAME=VALUE");
+      }
+      step.name = arg.substr(0, eq);
+      if (step.name.size() > kParamIdMax) {
+        throw std::invalid_argument("script step 'param-set' name is longer than 16 characters");
+      }
+      const std::string value_text = arg.substr(eq + 1);
+      char* end = nullptr;
+      step.value = std::strtod(value_text.c_str(), &end);
+      if (value_text.empty() || *end != '\0' || !std::isfinite(step.value)) {
+        throw std::invalid_argument("script step '" + token + "' needs a finite number");
+      }
+      step.kind = ScriptStep::Kind::ParamSet;
     } else {
       throw std::invalid_argument("unknown script step '" + token + "'");
     }
@@ -61,6 +95,10 @@ std::vector<ScriptStep> parse_script(const std::string& text) {
 void ScriptRunner::next() {
   ++index_;
   issued_ = false;
+  applying_sets_ = false;
+  pending_sets_.clear();
+  file_params_.clear();
+  set_index_ = 0;
 }
 
 void ScriptRunner::fail(const std::string& reason) {
@@ -179,7 +217,108 @@ void ScriptRunner::advance(Station& station) {
         next();
       }
       break;
+    case ScriptStep::Kind::ParamsSave:
+    case ScriptStep::Kind::ParamsLoad:
+    case ScriptStep::Kind::ParamsDiff:
+    case ScriptStep::Kind::ParamGet:
+    case ScriptStep::Kind::ParamSet:
+      if (applying_sets_) {
+        if (station.params().state() == ParamManager::State::Done) {
+          ++set_index_;
+          start_next_set(station);
+        } else if (station.params().state() == ParamManager::State::Failed) {
+          fail(station.params().error());
+        }
+        break;
+      }
+      if (!issued_) {
+        if (step.kind == ScriptStep::Kind::ParamsLoad || step.kind == ScriptStep::Kind::ParamsDiff) {
+          try {
+            file_params_ = load_params(step.path);
+          } catch (const std::exception& e) {
+            fail(e.what());
+            return;
+          }
+        }
+        bool started = false;
+        if (step.kind == ScriptStep::Kind::ParamGet) {
+          started = station.read_param(step.name);
+        } else if (step.kind == ScriptStep::Kind::ParamSet) {
+          started = station.set_param(step.name, step.value);
+        } else {
+          started = station.download_params();
+        }
+        if (!started) {
+          fail("parameter transfer could not start");
+          return;
+        }
+        issued_ = true;
+        return;
+      }
+      if (station.params().state() == ParamManager::State::Done) {
+        finish_params(station);
+      } else if (station.params().state() == ParamManager::State::Failed) {
+        fail(station.params().error());
+      }
+      break;
   }
+}
+
+void ScriptRunner::start_next_set(Station& station) {
+  if (set_index_ >= pending_sets_.size()) {
+    station.note("parameters loaded: " + std::to_string(pending_sets_.size()) + " changed");
+    next();
+    return;
+  }
+  const Param& param = pending_sets_[set_index_];
+  if (!station.set_param(param.name, param.value)) {
+    fail("parameter set could not start");
+  }
+}
+
+void ScriptRunner::finish_params(Station& station) {
+  const ScriptStep& step = steps_[index_];
+  if (step.kind == ScriptStep::Kind::ParamGet || step.kind == ScriptStep::Kind::ParamSet) {
+    next();
+    return;
+  }
+  const auto& vehicle = station.params().params();
+  if (step.kind == ScriptStep::Kind::ParamsSave) {
+    try {
+      save_params(step.path, vehicle);
+    } catch (const std::runtime_error& e) {
+      fail(e.what());
+      return;
+    }
+    station.note("parameters saved to " + step.path + ": " + std::to_string(vehicle.size()));
+    next();
+    return;
+  }
+  if (step.kind == ScriptStep::Kind::ParamsDiff) {
+    const auto diffs = params_difference(file_params_, vehicle);
+    if (!diffs.empty()) {
+      std::string text = "parameters differ";
+      for (const auto& line : diffs) text += "; " + line;
+      fail(text);
+      return;
+    }
+    station.note("parameters match " + step.path);
+    next();
+    return;
+  }
+  if (const auto problem = validate_param_load(file_params_, vehicle, station.param_encoding())) {
+    fail(*problem);
+    return;
+  }
+  pending_sets_ = params_to_set(file_params_, vehicle);
+  set_index_ = 0;
+  if (pending_sets_.empty()) {
+    station.note("parameters loaded: 0 changed");
+    next();
+    return;
+  }
+  applying_sets_ = true;
+  start_next_set(station);
 }
 
 }  // namespace mavgs
