@@ -31,6 +31,7 @@ add_library(mavgs STATIC
   src/link.cpp
   src/messages.cpp
   src/mission.cpp
+  src/params.cpp
   src/script.cpp
   src/sim.cpp
   src/station.cpp

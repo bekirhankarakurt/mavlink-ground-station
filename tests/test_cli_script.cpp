@@ -84,6 +84,13 @@ TEST(script_rejects_bad_steps) {
   CHECK_THROWS(parse_script("verify"));
   CHECK_THROWS(parse_script("verify:/nonexistent/m.txt"));
   CHECK_THROWS(parse_script("download"));
+  CHECK_THROWS(parse_script("params-save"));
+  CHECK_THROWS(parse_script("params-load"));
+  CHECK_THROWS(parse_script("params-diff"));
+  CHECK_THROWS(parse_script("param-get"));
+  CHECK_THROWS(parse_script("param-set"));
+  CHECK_THROWS(parse_script("param-set:FOO"));
+  CHECK_THROWS(parse_script("param-get:ABCDEFGHIJKLMNOPQ"));
 }
 
 TEST(script_runs_a_full_flight_against_the_simulator) {
@@ -120,6 +127,52 @@ TEST(script_waits_for_link_before_first_step) {
   script.advance(station);
   CHECK(!script.finished());
   CHECK(link.sent.size() == 1);  // only the GCS heartbeat, no command
+}
+
+TEST(script_saves_sets_loads_and_diffs_parameters) {
+  const std::string saved = "/tmp/mavgs_test_script_params.params";
+  Harness h;
+  ScriptRunner save(parse_script("params-save:" + saved + ",param-get:MIS_TAKEOFF_ALT,param-set:MIS_TAKEOFF_ALT=14"));
+  while (!save.finished() && h.now_us < 20'000'000) {
+    h.run(0.02);
+    save.advance(h.station);
+  }
+  CHECK(save.finished());
+  CHECK(!save.failed());
+  CHECK_NEAR(h.sim.parameter("MIS_TAKEOFF_ALT")->value, 14.0, 1e-6);
+
+  ScriptRunner mismatch(parse_script("params-diff:" + saved));
+  while (!mismatch.finished() && h.now_us < 40'000'000) {
+    h.run(0.02);
+    mismatch.advance(h.station);
+  }
+  CHECK(mismatch.failed());
+  CHECK(mismatch.error().find("parameters differ") != std::string::npos);
+
+  ScriptRunner restore(parse_script("params-load:" + saved + ",params-diff:" + saved));
+  while (!restore.finished() && h.now_us < 60'000'000) {
+    h.run(0.02);
+    restore.advance(h.station);
+  }
+  CHECK(restore.finished());
+  CHECK(!restore.failed());
+  CHECK_NEAR(h.sim.parameter("MIS_TAKEOFF_ALT")->value, 10.0, 1e-6);
+  std::remove(saved.c_str());
+}
+
+TEST(script_param_load_rejects_unknown_names_without_writing) {
+  const std::string path = "/tmp/mavgs_test_unknown_params.params";
+  std::ofstream(path) << "1\t1\tNO_SUCH_PARAM\t1\t9\n";
+  Harness h;
+  ScriptRunner script(parse_script("params-load:" + path));
+  while (!script.finished() && h.now_us < 20'000'000) {
+    h.run(0.02);
+    script.advance(h.station);
+  }
+  CHECK(script.failed());
+  CHECK(script.error().find("NO_SUCH_PARAM") != std::string::npos);
+  CHECK_NEAR(h.sim.parameter("MIS_TAKEOFF_ALT")->value, 10.0, 1e-6);
+  std::remove(path.c_str());
 }
 
 TEST(script_uploads_verifies_and_downloads_a_mission) {

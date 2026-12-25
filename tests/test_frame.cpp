@@ -59,6 +59,15 @@ std::vector<Golden> goldens() {
                "fd1100000d0101fd00000654616b656f666620646574656374656414db",
                StatusText{6, "Takeoff detected"}});
   g.push_back({"PING", 14, "fd0900000e0101040000b168de3a000000002a1e65", Ping{987654321, 42, 0, 0}});
+  g.push_back({"PARAM_REQUEST_READ", 15, "fd1300000f0101140000ffff01014d49535f54414b454f46465f414c5408f8",
+               ParamRequestRead{-1, 1, 1, "MIS_TAKEOFF_ALT"}});
+  g.push_back({"PARAM_REQUEST_READ16", 16, "fd140000100101140000ffff01014142434445464748494a4b4c4d4e4f505df9",
+               ParamRequestRead{-1, 1, 1, "ABCDEFGHIJKLMNOP"}});
+  g.push_back({"PARAM_REQUEST_LIST", 17, "fd0200001101011500000101d448", ParamRequestList{1, 1}});
+  g.push_back({"PARAM_VALUE", 18, "fd19000012010116000000002041080000004d49535f54414b454f46465f414c540009ddba",
+               ParamValue{10.0F, 8, 0, "MIS_TAKEOFF_ALT", 9}});
+  g.push_back({"PARAM_SET", 20, "fd1700001401011700000000484101014d49535f54414b454f46465f414c54000981c4",
+               ParamSet{12.5F, 1, 1, "MIS_TAKEOFF_ALT", 9}});
   return g;
 }
 
@@ -83,6 +92,10 @@ TEST(crc_matches_x25_check_value) {
 TEST(crc_extra_lookup) {
   CHECK_EQ(*crc_extra(0), std::uint8_t{50});
   CHECK_EQ(*crc_extra(76), std::uint8_t{152});
+  CHECK_EQ(*crc_extra(20), std::uint8_t{214});
+  CHECK_EQ(*crc_extra(21), std::uint8_t{159});
+  CHECK_EQ(*crc_extra(22), std::uint8_t{220});
+  CHECK_EQ(*crc_extra(23), std::uint8_t{168});
   CHECK(!crc_extra(60000).has_value());
 }
 

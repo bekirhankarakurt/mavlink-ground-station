@@ -302,6 +302,70 @@ Ping Ping::read(Reader& r) {
   return m;
 }
 
+namespace {
+constexpr std::size_t kParamIdSize = 16;
+}
+
+void ParamRequestRead::write(Writer& w) const {
+  w.put(param_index);
+  w.put(target_system);
+  w.put(target_component);
+  w.put_chars(param_id, kParamIdSize);
+}
+ParamRequestRead ParamRequestRead::read(Reader& r) {
+  ParamRequestRead m;
+  m.param_index = r.get<std::int16_t>();
+  m.target_system = r.get<std::uint8_t>();
+  m.target_component = r.get<std::uint8_t>();
+  m.param_id = r.get_chars(kParamIdSize);
+  return m;
+}
+
+void ParamRequestList::write(Writer& w) const {
+  w.put(target_system);
+  w.put(target_component);
+}
+ParamRequestList ParamRequestList::read(Reader& r) {
+  ParamRequestList m;
+  m.target_system = r.get<std::uint8_t>();
+  m.target_component = r.get<std::uint8_t>();
+  return m;
+}
+
+void ParamValue::write(Writer& w) const {
+  w.put(param_value);
+  w.put(param_count);
+  w.put(param_index);
+  w.put_chars(param_id, kParamIdSize);
+  w.put(param_type);
+}
+ParamValue ParamValue::read(Reader& r) {
+  ParamValue m;
+  m.param_value = r.get_float();
+  m.param_count = r.get<std::uint16_t>();
+  m.param_index = r.get<std::uint16_t>();
+  m.param_id = r.get_chars(kParamIdSize);
+  m.param_type = r.get<std::uint8_t>();
+  return m;
+}
+
+void ParamSet::write(Writer& w) const {
+  w.put(param_value);
+  w.put(target_system);
+  w.put(target_component);
+  w.put_chars(param_id, kParamIdSize);
+  w.put(param_type);
+}
+ParamSet ParamSet::read(Reader& r) {
+  ParamSet m;
+  m.param_value = r.get_float();
+  m.target_system = r.get<std::uint8_t>();
+  m.target_component = r.get<std::uint8_t>();
+  m.param_id = r.get_chars(kParamIdSize);
+  m.param_type = r.get<std::uint8_t>();
+  return m;
+}
+
 std::uint32_t message_id(const Message& message) {
   return std::visit([](const auto& m) { return std::decay_t<decltype(m)>::kId; }, message);
 }

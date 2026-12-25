@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- MAVLink parameter protocol: PARAM_REQUEST_LIST/READ, PARAM_VALUE and PARAM_SET, with bytewise (PX4) and
+  C-cast (ArduPilot) encodings, `--param-encoding` override, type-limit checks and retries.
+- Parameter save, load and compare using the QGroundControl `.params` format. Load validates every name
+  before the first PARAM_SET.
+- Script steps `params-save:FILE`, `params-load:FILE`, `params-diff:FILE`, `param-get:NAME` and
+  `param-set:NAME=VALUE`.
+- `mavsim` holds a typed parameter table and answers list, read and set. Packet loss applies to these
+  replies as well.
 - Mission download (MISSION_REQUEST_LIST/COUNT/REQUEST_INT/ITEM_INT/ACK) with timeout, bounded retries and a
   700-item limit. Replies are accepted only from the command peer and target.
 - Script steps `verify:FILE` (compare the vehicle's mission with a file) and `download:FILE` (save it).
