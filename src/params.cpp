@@ -319,6 +319,7 @@ std::vector<Param> parse_params(std::istream& in) {
       throw ParamParseError(line, "value " + fields[3] + " does not fit " + param_type_name(param.type));
     }
     if (param.type == MavParamType::Real32) {
+      // cppcheck-suppress suspiciousFloatingPointCast ; narrowing to the REAL32 wire precision is intended
       param.value = static_cast<double>(static_cast<float>(param.value));
     }
     if (find_param(params, param.name) != nullptr) {
@@ -580,6 +581,7 @@ std::vector<Message> ParamManager::begin_set(std::uint64_t now_us) {
   result_ = *known;
   result_.value = pending_value_;
   if (known->type == MavParamType::Real32) {
+    // cppcheck-suppress suspiciousFloatingPointCast ; narrowing to the REAL32 wire precision is intended
     result_.value = static_cast<double>(static_cast<float>(pending_value_));
     pending_value_ = result_.value;
   }
